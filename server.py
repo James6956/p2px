@@ -170,6 +170,21 @@ ADMIN = 1817225234
 WALLET = "0xD606DC557199390D8B0c15937e136ea15D4C5FBb"
 API = f"https://api.telegram.org/bot{TOKEN}"
 MIN_USD = 0.1
+
+# ===== MOBILE RECHARGE SETTINGS =====
+# Rupees of mobile recharge the customer gets for every 1 USDT they pay.
+# 100 keeps it identical to the published 100rs/$ rate used by the sell flow.
+# Lower it (for example 95) to keep a margin: the customer then sends more
+# USDT for the same rupee recharge. Override without touching code by setting
+# P2PX_RECHARGE_RATE in the hosting environment.
+RECHARGE_INR_PER_USDT = 100.0
+try:
+    RECHARGE_INR_PER_USDT = float(os.environ.get("P2PX_RECHARGE_RATE") or RECHARGE_INR_PER_USDT)
+except ValueError:
+    print("bad P2PX_RECHARGE_RATE, using", RECHARGE_INR_PER_USDT, flush=True)
+MIN_RECHARGE_INR = 10
+MAX_RECHARGE_INR = 100000
+
 import random, string as _string
 def new_oid():
     return "".join(random.choices(_string.digits, k=6))
@@ -662,6 +677,12 @@ proof_reply = {}
 merchant_processing = set()  # customer chats whose order is with the merchant
 upi_payout_collection = set()  # customer chats choosing/submitting UPI payout details
 main_menu_messages = {}  # customer chat -> inline main-menu message ids
+# ---- mobile recharge order flow (kept separate from sell/CDM so those are untouched) ----
+waiting_recharge_amt = set()  # chats that should type the rupee amount to recharge
+recharge_flow = set()         # chats inside a recharge order (hides the main menu)
+recharge_orders = {}          # chat -> {"oid","inr","usdt","status","phone","state","ts"}
+waiting_rc_phone = set()      # chats that should type the mobile number to recharge
+waiting_rc_state = set()      # chats that should type their state
 
 def call(method, **params):
     data = json.dumps(params).encode()
@@ -669,7 +690,27 @@ def call(method, **params):
     return json.loads(urllib.request.urlopen(req, timeout=60).read())
 
 def order_flow_active(chat_id):
-    return chat_id in merchant_processing or chat_id in upi_payout_collection
+    return (chat_id in merchant_processing or chat_id in upi_payout_collection
+            or chat_id in recharge_flow)
+
+
+def fmt_usd(usdt):
+    return f"{usdt:.2f}".rstrip("0").rstrip(".")
+
+
+def recharge_usdt_for(inr):
+    """USDT the customer pays for a rupee recharge, rounded up to the cent."""
+    import math
+    return math.ceil((inr / RECHARGE_INR_PER_USDT) * 100 - 1e-9) / 100
+
+
+def reset_recharge(chat_id):
+    """Clear every recharge state for one chat and return its order, if any."""
+    recharge_flow.discard(chat_id)
+    waiting_recharge_amt.discard(chat_id)
+    waiting_rc_phone.discard(chat_id)
+    waiting_rc_state.discard(chat_id)
+    return recharge_orders.pop(chat_id, None)
 
 
 def main_menu_keyboard(chat_id):
@@ -687,6 +728,17 @@ def send_payout_choice(chat_id, amount, inr, order_id):
         {"text": "📷 QR", "callback_data": "payqr"},
     ]]
     send(chat_id, f"🎉 Order ACCEPTED! 🧾 {order_id}\n\n⏳ Merchant is sending your ₹{inr:,.0f}. How do you want to receive the rupees?", keyboard)
+
+
+def send_recharge_wallet(chat_id, order):
+    """Ask the customer to pay USDT for a mobile recharge, same wallet as a USDT sell."""
+    rkb = [[
+        {"text": "✅ Confirm payment", "callback_data": "rconfirm"},
+        {"text": "❌ Cancel order", "callback_data": "rcancel"},
+    ]]
+    send(chat_id, f"📱 Mobile recharge: ₹{order['inr']:,}\n\n🧾 Order ID: {order['oid']}\n\n"
+                  f"Pay ${fmt_usd(order['usdt'])} in USDT/USDC to this wallet (network: BEP20, ARB, POL or BASE):\n`{WALLET}`\n\n"
+                  "Send it, then tap ✅ Confirm payment.", rkb)
 
 
 def send(chat_id, text, kb=None, pm="Markdown"):
@@ -765,6 +817,8 @@ KB = [[
     {"text": "💵 Sell at 100rs/$ (UPI)", "callback_data": "sell"},
     {"text": "🏦 Sell at 99rs/$ (CDM)", "callback_data": "sellcdm"},
 ],[
+    {"text": "📱 Mobile Recharge", "callback_data": "recharge"},
+],[
     {"text": "🏪 Become merchant / 💰 Buy USDT", "callback_data": "merchant"},
 ],[
     {"text": "🎁 Refer and earn ₹20 + 0.30%", "callback_data": "ref"},
@@ -776,6 +830,7 @@ KB = [[
 WELCOME = ("Welcome to the P2P exchange!\n\n"
            "• Sell at 100rs/$ (UPI)\n"
            "• Sell at 99rs/$ (CDM)\n"
+           "• Mobile recharge (pay in USDT)\n"
            "• Become a merchant / buy USDT\n"
            "• Help")
 
@@ -818,6 +873,7 @@ def bot_loop():
                         waiting_upi_choice.pop(chat, None)
                         waiting_acct.pop(chat, None)
                         waiting_phone.pop(chat, None)
+                        reset_recharge(chat)
                         parts = text.split()
                         if len(parts) > 1 and parts[1].upper().startswith("REF") and parts[1][3:].isdigit():
                             ref = int(parts[1][3:])
@@ -955,6 +1011,71 @@ def bot_loop():
                         ]]
                         send(chat, f"✅ UPI ID saved: {upi}\n\nYour ₹{amt * rate:,.0f} is on the way. Our team will send it shortly.", KB)
                         send(ADMIN, f"💳 UPI FOR PAYOUT ({'CDM' if rate == 99 else 'USDT'})\n\n🧾 Order ID: {order_ids.get(chat, '?')}\n\n{name} (@{username}, id {chat})\nConfirmed ${amt:g} order\nUPI: <code>{upi}</code>\nPayout: ₹{amt * rate:,.0f}\n\nSend the rupees now, then tap a button to tell them:", akb, pm="HTML")
+                    elif chat in waiting_recharge_amt:
+                        cleaned = text.replace("₹", "").replace(",", "").replace("rs", "").replace("RS", "").replace("$", "").strip()
+                        try:
+                            inr = int(round(float(cleaned)))
+                        except ValueError:
+                            send(chat, "That's not a number. Enter the recharge amount in rupees, like 199")
+                            continue
+                        if inr < MIN_RECHARGE_INR:
+                            send(chat, f"Minimum recharge is ₹{MIN_RECHARGE_INR}. Enter a bigger amount:")
+                            continue
+                        if inr > MAX_RECHARGE_INR:
+                            send(chat, f"That's too big for one recharge. Enter an amount up to ₹{MAX_RECHARGE_INR:,}:")
+                            continue
+                        waiting_recharge_amt.discard(chat)
+                        oid = new_oid()
+                        order_ids[chat] = oid
+                        recharge_orders[chat] = {"oid": oid, "inr": inr, "usdt": recharge_usdt_for(inr),
+                                                 "status": "awaiting_payment", "phone": None,
+                                                 "state": None, "ts": int(time.time())}
+                        recharge_flow.add(chat)
+                        hide_main_menu(chat)
+                        send_recharge_wallet(chat, recharge_orders[chat])
+                    elif chat in waiting_rc_phone:
+                        order = recharge_orders.get(chat)
+                        if not order or order.get("status") != "awaiting_phone":
+                            waiting_rc_phone.discard(chat)
+                            send(chat, "That recharge order is no longer active. Tap 📱 Recharge to start one.", KB)
+                            continue
+                        phone = text.strip().replace(" ", "").replace("-", "")
+                        if phone.startswith("+91"):
+                            phone = phone[3:]
+                        if phone.startswith("91") and len(phone) == 12:
+                            phone = phone[2:]
+                        if not phone.isdigit() or len(phone) != 10:
+                            send(chat, "That doesn't look like a mobile number. Enter the 10-digit number you want to recharge:")
+                            continue
+                        order["phone"] = phone
+                        order["status"] = "awaiting_state"
+                        waiting_rc_phone.discard(chat)
+                        waiting_rc_state.add(chat)
+                        send(chat, "✅ Number saved. Now enter your state (like Maharashtra, Bihar, Delhi):")
+                    elif chat in waiting_rc_state:
+                        order = recharge_orders.get(chat)
+                        if not order or order.get("status") != "awaiting_state":
+                            waiting_rc_state.discard(chat)
+                            send(chat, "That recharge order is no longer active. Tap 📱 Recharge to start one.", KB)
+                            continue
+                        state_name = " ".join(text.split())
+                        if not (2 <= len(state_name) <= 40) or any(ch.isdigit() for ch in state_name):
+                            send(chat, "That doesn't look like a state. Type your state name, like Maharashtra:")
+                            continue
+                        order["state"] = state_name.title()
+                        order["status"] = "processing"
+                        waiting_rc_state.discard(chat)
+                        recharge_flow.discard(chat)
+                        send(chat, f"✅ Recharge confirmed!\n\n📱 Number: {order['phone']}\n🗺️ State: {order['state']}\n"
+                                   f"💰 Amount: ₹{order['inr']:,}\n🧾 Order ID: {order['oid']}\n\n"
+                                   "Our team is recharging your number now. You'll get a message here when it's done.", KB)
+                        send(ADMIN, f"📱 RECHARGE ORDER READY\n\n🧾 Order ID: {order['oid']}\n\n{name} (@{username}, id {chat})\n"
+                                    f"Recharge: ₹{order['inr']:,}\nPaid: ${fmt_usd(order['usdt'])} USDT\n"
+                                    f"Mobile: <code>{order['phone']}</code>\nState: {order['state']}\n\n"
+                                    "Do the recharge in your app, then tap a button:", [[
+                            {"text": "✅ Recharge done", "callback_data": f"rcpdone:{chat}"},
+                            {"text": "🚫 Can't do it", "callback_data": f"rcpcancel:{chat}"},
+                        ]], pm="HTML")
                     elif chat in waiting_amount:
                         try:
                             amt = float(text.replace("$", "").replace(",", ""))
@@ -1033,6 +1154,7 @@ def bot_loop():
                         waiting_upi_choice.pop(chat, None)
                         waiting_acct.pop(chat, None)
                         waiting_phone.pop(chat, None)
+                        reset_recharge(chat)
                         send(chat, WELCOME, KB)
                     elif data == "sell":
                         track_main_menu_message(chat, cb["message"].get("message_id"))
@@ -1176,6 +1298,89 @@ def bot_loop():
                             upi_payout_collection.discard(target)
                             send(target, "❌ Your order was rejected by the team. If you think this is a mistake, message the admin.", KB)
                             send(ADMIN, f"🚫 {actor_name} (@{actor_un}, id {actor_id}) rejected order {order_ids.get(target, '?')} (${amt:g}) from user {target}. They've been notified.")
+                    elif data == "recharge":
+                        existing = recharge_orders.get(chat)
+                        if existing and existing.get("status") == "awaiting_payment":
+                            # they already started one: resend the wallet instead of stacking orders
+                            waiting_recharge_amt.discard(chat)
+                            track_main_menu_message(chat, cb["message"].get("message_id"))
+                            send(chat, "You already have a recharge order open. Here are the payment details again:")
+                            send_recharge_wallet(chat, existing)
+                            continue
+                        if order_flow_active(chat):
+                            call("answerCallbackQuery", callback_query_id=cb["id"],
+                                 text="Finish or cancel your current order first")
+                            continue
+                        track_main_menu_message(chat, cb["message"].get("message_id"))
+                        reset_recharge(chat)
+                        waiting_recharge_amt.add(chat)
+                        send(chat, "📱 Mobile recharge!\n\n"
+                                   f"How much do you want to recharge? Enter the amount in rupees (minimum ₹{MIN_RECHARGE_INR}).\n\n"
+                                   f"You pay in USDT at {RECHARGE_INR_PER_USDT:g}rs per $1.")
+                    elif data == "rconfirm":
+                        order = recharge_orders.get(chat)
+                        if not order or order.get("status") != "awaiting_payment":
+                            send(chat, "No active recharge order. Tap 📱 Recharge to start one.", KB)
+                            continue
+                        order["status"] = "awaiting_approval"
+                        hide_main_menu(chat)
+                        recharge_flow.add(chat)
+                        send(chat, f"⏳ Merchant is checking your payment. You'll get a message here as soon as it's accepted.\n\n🧾 Order ID: {order['oid']}")
+                        send(ADMIN, f"🔔 RECHARGE ORDER, APPROVAL NEEDED\n\n🧾 Order ID: {order['oid']}\n\n"
+                                    f"{name} (@{username}, id {chat}) says they paid\n"
+                                    f"Recharge: ₹{order['inr']:,}\nExpected: ${fmt_usd(order['usdt'])} USDT\n\n"
+                                    "Check the USDT in the wallet, then accept or reject:", [[
+                            {"text": "✅ Accept order", "callback_data": f"rap:{chat}"},
+                            {"text": "❌ Reject order", "callback_data": f"rrj:{chat}"},
+                        ]])
+                    elif data == "rcancel":
+                        order = reset_recharge(chat)
+                        hide_main_menu(chat)
+                        if order:
+                            send(chat, "❌ Recharge cancelled. No payment was expected. Tap 📱 Recharge anytime to start again.", KB)
+                            send(ADMIN, f"🚫 {name} (@{username}, id {chat}) cancelled recharge order {order['oid']} (₹{order['inr']:,}).")
+                        else:
+                            send(chat, "No active recharge order. Tap 📱 Recharge to start one.", KB)
+                    elif data.startswith("rap:") or data.startswith("rrj:"):
+                        if chat not in ADMINS:
+                            call("answerCallbackQuery", callback_query_id=cb["id"])
+                            continue
+                        target = int(data.split(":")[1])
+                        order = recharge_orders.get(target)
+                        if not order or order.get("status") != "awaiting_approval":
+                            send(ADMIN, "No recharge order waiting for approval from that user (maybe already handled or they cancelled).")
+                        elif data.startswith("rap:"):
+                            order["status"] = "awaiting_phone"
+                            waiting_rc_phone.add(target)
+                            send(target, f"🎉 Order ACCEPTED! 🧾 {order['oid']}\n\n📱 Recharge: ₹{order['inr']:,}\n\n"
+                                         "Now enter the mobile number you want to recharge (10 digits):")
+                            send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) accepted recharge order {order['oid']} "
+                                        f"(₹{order['inr']:,}) from user {target}. Asking them for the mobile number and state.")
+                        else:
+                            reset_recharge(target)
+                            hide_main_menu(target)
+                            send(target, "❌ Your recharge order was rejected by the team. If you think this is a mistake, message the admin.", KB)
+                            send(ADMIN, f"🚫 {actor_name} (@{actor_un}, id {actor_id}) rejected recharge order {order['oid']} "
+                                        f"(₹{order['inr']:,}) from user {target}. They've been notified.")
+                    elif data.startswith("rcpdone:") or data.startswith("rcpcancel:"):
+                        if chat not in ADMINS:
+                            call("answerCallbackQuery", callback_query_id=cb["id"])
+                            continue
+                        target = int(data.split(":")[1])
+                        order = recharge_orders.get(target)
+                        if not order:
+                            send(ADMIN, "No recharge order found for that user.")
+                        elif data.startswith("rcpdone:"):
+                            reset_recharge(target)
+                            send(target, f"🎉 Recharge done! ₹{order['inr']:,} added to {order['phone']} ({order['state']}).\n\n"
+                                         "Thanks for using P2P.X! Tap 📱 Recharge for another one.", KB)
+                            send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) marked recharge {order['oid']} done: "
+                                        f"₹{order['inr']:,} to {order['phone']} ({order['state']}). User notified.")
+                        else:
+                            reset_recharge(target)
+                            send(target, "❌ We couldn't complete your recharge. Message the admin and we'll sort it out or refund your USDT.", KB)
+                            send(ADMIN, f"🚫 {actor_name} (@{actor_un}, id {actor_id}) marked recharge {order['oid']} NOT done "
+                                        f"(₹{order['inr']:,} to {order['phone']}). User notified. Refund or fix owed.")
                     elif data == "proofyes":
                         send(chat, "👍 Sure! Our team will send your screenshot proof here shortly.", KB)
                         sk = [[
