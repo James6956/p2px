@@ -682,7 +682,30 @@ waiting_recharge_amt = set()  # chats that should type the rupee amount to recha
 recharge_flow = set()         # chats inside a recharge order (hides the main menu)
 recharge_orders = {}          # chat -> {"oid","inr","usdt","status","phone","state","ts"}
 waiting_rc_phone = set()      # chats that should type the mobile number to recharge
+waiting_rc_provider = set()   # chats that should pick the network provider (Jio / Vi / Airtel)
 waiting_rc_state = set()      # chats that should type their state
+
+# Network providers the merchant can recharge. Keep these three exact labels:
+# the admin notification shows the chosen one and the merchant uses it to pick
+# the right app/portal for the recharge.
+RECHARGE_PROVIDERS = ("Jio", "Vi", "Airtel")
+_PROVIDER_ALIASES = {
+    "jio": "Jio",
+    "reliance jio": "Jio",
+    "rjio": "Jio",
+    "vi": "Vi",
+    "vodafone": "Vi",
+    "vodafone idea": "Vi",
+    "idea": "Vi",
+    "airtel": "Airtel",
+    "bharti airtel": "Airtel",
+}
+
+
+def match_recharge_provider(text):
+    """Return the canonical provider for typed text, or None if it isn't one of the three."""
+    key = " ".join(str(text or "").split()).strip().lower()
+    return _PROVIDER_ALIASES.get(key)
 
 def call(method, **params):
     data = json.dumps(params).encode()
@@ -709,8 +732,30 @@ def reset_recharge(chat_id):
     recharge_flow.discard(chat_id)
     waiting_recharge_amt.discard(chat_id)
     waiting_rc_phone.discard(chat_id)
+    waiting_rc_provider.discard(chat_id)
     waiting_rc_state.discard(chat_id)
     return recharge_orders.pop(chat_id, None)
+
+
+def send_rc_provider_prompt(chat_id, order):
+    """After the mobile number, ask which network (Jio / Vi / Airtel) it is on."""
+    keyboard = [[
+        {"text": "Jio", "callback_data": "rcprov:Jio"},
+        {"text": "Vi", "callback_data": "rcprov:Vi"},
+        {"text": "Airtel", "callback_data": "rcprov:Airtel"},
+    ]]
+    send(chat_id, f"✅ Number saved: {order['phone']}\n\n"
+                  "Which network is this number on? Choose the provider:", keyboard)
+
+
+def set_rc_provider(chat_id, provider):
+    """Store the chosen provider and move the order on to the state question."""
+    order = recharge_orders.get(chat_id)
+    order["provider"] = provider
+    order["status"] = "awaiting_state"
+    waiting_rc_provider.discard(chat_id)
+    waiting_rc_state.add(chat_id)
+    send(chat_id, f"✅ Network: {provider}\n\nNow enter your state (like Maharashtra, Bihar, Delhi):")
 
 
 def main_menu_keyboard(chat_id):
@@ -1029,7 +1074,8 @@ def bot_loop():
                         order_ids[chat] = oid
                         recharge_orders[chat] = {"oid": oid, "inr": inr, "usdt": recharge_usdt_for(inr),
                                                  "status": "awaiting_payment", "phone": None,
-                                                 "state": None, "ts": int(time.time())}
+                                                 "provider": None, "state": None,
+                                                 "ts": int(time.time())}
                         recharge_flow.add(chat)
                         hide_main_menu(chat)
                         send_recharge_wallet(chat, recharge_orders[chat])
@@ -1048,10 +1094,24 @@ def bot_loop():
                             send(chat, "That doesn't look like a mobile number. Enter the 10-digit number you want to recharge:")
                             continue
                         order["phone"] = phone
-                        order["status"] = "awaiting_state"
+                        order["status"] = "awaiting_provider"
                         waiting_rc_phone.discard(chat)
-                        waiting_rc_state.add(chat)
-                        send(chat, "✅ Number saved. Now enter your state (like Maharashtra, Bihar, Delhi):")
+                        waiting_rc_provider.add(chat)
+                        send_rc_provider_prompt(chat, order)
+                    elif chat in waiting_rc_provider:
+                        order = recharge_orders.get(chat)
+                        if not order or order.get("status") != "awaiting_provider":
+                            waiting_rc_provider.discard(chat)
+                            send(chat, "That recharge order is no longer active. Tap 📱 Recharge to start one.", KB)
+                            continue
+                        provider = match_recharge_provider(text)
+                        if not provider:
+                            send(chat, "Pick the network with the buttons above, or type Jio, Vi or Airtel:",
+                                 [[{"text": "Jio", "callback_data": "rcprov:Jio"},
+                                   {"text": "Vi", "callback_data": "rcprov:Vi"},
+                                   {"text": "Airtel", "callback_data": "rcprov:Airtel"}]])
+                            continue
+                        set_rc_provider(chat, provider)
                     elif chat in waiting_rc_state:
                         order = recharge_orders.get(chat)
                         if not order or order.get("status") != "awaiting_state":
@@ -1066,12 +1126,12 @@ def bot_loop():
                         order["status"] = "processing"
                         waiting_rc_state.discard(chat)
                         recharge_flow.discard(chat)
-                        send(chat, f"✅ Recharge confirmed!\n\n📱 Number: {order['phone']}\n🗺️ State: {order['state']}\n"
+                        send(chat, f"✅ Recharge confirmed!\n\n📱 Number: {order['phone']}\n📡 Network: {order['provider']}\n🗺️ State: {order['state']}\n"
                                    f"💰 Amount: ₹{order['inr']:,}\n🧾 Order ID: {order['oid']}\n\n"
                                    "Our team is recharging your number now. You'll get a message here when it's done.", KB)
                         send(ADMIN, f"📱 RECHARGE ORDER READY\n\n🧾 Order ID: {order['oid']}\n\n{name} (@{username}, id {chat})\n"
                                     f"Recharge: ₹{order['inr']:,}\nPaid: ${fmt_usd(order['usdt'])} USDT\n"
-                                    f"Mobile: <code>{order['phone']}</code>\nState: {order['state']}\n\n"
+                                    f"Mobile: <code>{order['phone']}</code>\nNetwork: {order['provider']}\nState: {order['state']}\n\n"
                                     "Do the recharge in your app, then tap a button:", [[
                             {"text": "✅ Recharge done", "callback_data": f"rcpdone:{chat}"},
                             {"text": "🚫 Can't do it", "callback_data": f"rcpcancel:{chat}"},
@@ -1317,6 +1377,24 @@ def bot_loop():
                         send(chat, "📱 Mobile recharge!\n\n"
                                    f"How much do you want to recharge? Enter the amount in rupees (minimum ₹{MIN_RECHARGE_INR}).\n\n"
                                    f"You pay in USDT at {RECHARGE_INR_PER_USDT:g}rs per $1.")
+                    elif data.startswith("rcprov:"):
+                        provider = data.split(":", 1)[1]
+                        order = recharge_orders.get(chat)
+                        if provider not in RECHARGE_PROVIDERS:
+                            call("answerCallbackQuery", callback_query_id=cb["id"])
+                            continue
+                        if order and order.get("status") == "awaiting_provider":
+                            call("answerCallbackQuery", callback_query_id=cb["id"])
+                            set_rc_provider(chat, provider)
+                        elif order and order.get("provider"):
+                            # tapped an older button after the network was already saved
+                            call("answerCallbackQuery", callback_query_id=cb["id"],
+                                 text=f"Network already saved: {order['provider']}")
+                        else:
+                            call("answerCallbackQuery", callback_query_id=cb["id"],
+                                 text="That order is no longer waiting for a network")
+                            waiting_rc_provider.discard(chat)
+                            send(chat, "That recharge order is no longer active. Tap 📱 Recharge to start one.", KB)
                     elif data == "rconfirm":
                         order = recharge_orders.get(chat)
                         if not order or order.get("status") != "awaiting_payment":
@@ -1355,7 +1433,7 @@ def bot_loop():
                             send(target, f"🎉 Order ACCEPTED! 🧾 {order['oid']}\n\n📱 Recharge: ₹{order['inr']:,}\n\n"
                                          "Now enter the mobile number you want to recharge (10 digits):")
                             send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) accepted recharge order {order['oid']} "
-                                        f"(₹{order['inr']:,}) from user {target}. Asking them for the mobile number and state.")
+                                        f"(₹{order['inr']:,}) from user {target}. Asking them for the mobile number, network and state.")
                         else:
                             reset_recharge(target)
                             hide_main_menu(target)
@@ -1372,15 +1450,18 @@ def bot_loop():
                             send(ADMIN, "No recharge order found for that user.")
                         elif data.startswith("rcpdone:"):
                             reset_recharge(target)
-                            send(target, f"🎉 Recharge done! ₹{order['inr']:,} added to {order['phone']} ({order['state']}).\n\n"
+                            send(target, f"🎉 Recharge done! ₹{order['inr']:,} added to {order['phone']} "
+                                         f"({order.get('provider') or 'network'}, {order['state']}).\n\n"
                                          "Thanks for using P2P.X! Tap 📱 Recharge for another one.", KB)
                             send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) marked recharge {order['oid']} done: "
-                                        f"₹{order['inr']:,} to {order['phone']} ({order['state']}). User notified.")
+                                        f"₹{order['inr']:,} to {order['phone']} "
+                                        f"({order.get('provider') or 'network'}, {order['state']}). User notified.")
                         else:
                             reset_recharge(target)
                             send(target, "❌ We couldn't complete your recharge. Message the admin and we'll sort it out or refund your USDT.", KB)
                             send(ADMIN, f"🚫 {actor_name} (@{actor_un}, id {actor_id}) marked recharge {order['oid']} NOT done "
-                                        f"(₹{order['inr']:,} to {order['phone']}). User notified. Refund or fix owed.")
+                                        f"(₹{order['inr']:,} to {order['phone']}"
+                                        f"{', ' + order['provider'] if order.get('provider') else ''}). User notified. Refund or fix owed.")
                     elif data == "proofyes":
                         send(chat, "👍 Sure! Our team will send your screenshot proof here shortly.", KB)
                         sk = [[
