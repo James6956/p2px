@@ -185,6 +185,23 @@ except ValueError:
 MIN_RECHARGE_INR = 10
 MAX_RECHARGE_INR = 100000
 
+# ===== GIFT CARD SETTINGS =====
+# Rupees of gift card the customer gets for every 1 USDT they pay. The team
+# confirmed gift cards use the same published 100rs/$ rate as the sell flow.
+# Override without touching code by setting P2PX_GIFTCARD_RATE in the hosting
+# environment (kept separate from P2PX_RECHARGE_RATE so the two can differ).
+GIFTCARD_INR_PER_USD = 100.0
+try:
+    GIFTCARD_INR_PER_USD = float(os.environ.get("P2PX_GIFTCARD_RATE") or GIFTCARD_INR_PER_USD)
+except ValueError:
+    print("bad P2PX_GIFTCARD_RATE, using", GIFTCARD_INR_PER_USD, flush=True)
+# Conservative bounds for a manually fulfilled order: the smallest Amazon India
+# gift card we can order and a cap that keeps one mistaken typo from creating a
+# huge manual order.
+MIN_GIFTCARD_INR = 100
+MAX_GIFTCARD_INR = 10000
+GIFTCARD_BRANDS = {"amazon": "Amazon Gift Card", "flipkart": "Flipkart Gift Card"}
+
 import random, string as _string
 def new_oid():
     return "".join(random.choices(_string.digits, k=6))
@@ -685,6 +702,11 @@ waiting_rc_phone = set()      # chats that should type the mobile number to rech
 waiting_rc_provider = set()   # chats that should pick the network provider (Jio / Vi / Airtel)
 waiting_rc_state = set()      # chats that should type their state
 
+# ---- gift card order flow (kept separate from sell/CDM/recharge) ----
+waiting_gc_amount = set()     # chats that should type the gift card rupee amount
+gc_flow = set()               # chats inside a gift card order (hides the main menu)
+gc_orders = {}                # chat -> {"oid","brand","inr","usdt","status","ts"}
+
 # Network providers the merchant can recharge. Keep these three exact labels:
 # the admin notification shows the chosen one and the merchant uses it to pick
 # the right app/portal for the recharge.
@@ -714,7 +736,7 @@ def call(method, **params):
 
 def order_flow_active(chat_id):
     return (chat_id in merchant_processing or chat_id in upi_payout_collection
-            or chat_id in recharge_flow)
+            or chat_id in recharge_flow or chat_id in gc_flow)
 
 
 def fmt_usd(usdt):
@@ -735,6 +757,40 @@ def reset_recharge(chat_id):
     waiting_rc_provider.discard(chat_id)
     waiting_rc_state.discard(chat_id)
     return recharge_orders.pop(chat_id, None)
+
+
+def giftcard_usdt_for(inr):
+    """USDT the customer pays for a rupee gift card, rounded up to the cent."""
+    import math
+    return math.ceil((inr / GIFTCARD_INR_PER_USD) * 100 - 1e-9) / 100
+
+
+def reset_giftcard(chat_id):
+    """Clear every gift card state for one chat and return its order, if any."""
+    gc_flow.discard(chat_id)
+    waiting_gc_amount.discard(chat_id)
+    return gc_orders.pop(chat_id, None)
+
+
+def send_gc_brand_choice(chat_id):
+    """Gift card menu: Amazon is available, Flipkart is coming soon."""
+    send(chat_id, "🎁 Buy Gift Card\n\nWhich gift card do you want?", [[
+        {"text": "🛒 Amazon Gift Card", "callback_data": "gc:amazon"},
+    ], [
+        {"text": "🛍️ Flipkart Gift Card", "callback_data": "gc:flipkart"},
+    ]])
+
+
+def send_gc_wallet(chat_id, order):
+    """Ask the customer to pay USDT for a gift card, same wallet as a USDT sell."""
+    rkb = [[
+        {"text": "✅ Confirm payment", "callback_data": "gcconfirm"},
+        {"text": "❌ Cancel order", "callback_data": "gccancel"},
+    ]]
+    brand = GIFTCARD_BRANDS.get(order.get("brand"), "Gift Card")
+    send(chat_id, f"🎁 {brand}: ₹{order['inr']:,}\n\n🧾 Order ID: {order['oid']}\n\n"
+                  f"Pay ${fmt_usd(order['usdt'])} in USDT/USDC to this wallet (network: BEP20, ARB, POL or BASE):\n`{WALLET}`\n\n"
+                  "Send it, then tap ✅ Confirm payment.", rkb)
 
 
 def send_rc_provider_prompt(chat_id, order):
@@ -861,9 +917,10 @@ def hide_main_menu(chat_id):
 KB = [[
     {"text": "💵 Sell at 100rs/$ (UPI)", "callback_data": "sell"},
     {"text": "🏦 Sell at 99rs/$ (CDM)", "callback_data": "sellcdm"},
-],[
+], [
     {"text": "📱 Mobile Recharge", "callback_data": "recharge"},
-],[
+    {"text": "🎁 Buy Gift Card", "callback_data": "giftcard"},
+], [
     {"text": "🏪 Become merchant / 💰 Buy USDT", "callback_data": "merchant"},
 ],[
     {"text": "🎁 Refer and earn ₹20 + 0.30%", "callback_data": "ref"},
@@ -876,6 +933,7 @@ WELCOME = ("Welcome to the P2P exchange!\n\n"
            "• Sell at 100rs/$ (UPI)\n"
            "• Sell at 99rs/$ (CDM)\n"
            "• Mobile recharge (pay in USDT)\n"
+           "• Gift cards (Amazon, pay in USDT)\n"
            "• Become a merchant / buy USDT\n"
            "• Help")
 
@@ -919,6 +977,7 @@ def bot_loop():
                         waiting_acct.pop(chat, None)
                         waiting_phone.pop(chat, None)
                         reset_recharge(chat)
+                        reset_giftcard(chat)
                         parts = text.split()
                         if len(parts) > 1 and parts[1].upper().startswith("REF") and parts[1][3:].isdigit():
                             ref = int(parts[1][3:])
@@ -1136,6 +1195,29 @@ def bot_loop():
                             {"text": "✅ Recharge done", "callback_data": f"rcpdone:{chat}"},
                             {"text": "🚫 Can't do it", "callback_data": f"rcpcancel:{chat}"},
                         ]], pm="HTML")
+                    elif chat in waiting_gc_amount:
+                        cleaned = text.replace("₹", "").replace(",", "").replace("rs", "").replace("RS", "").replace("$", "").strip()
+                        try:
+                            inr = int(round(float(cleaned)))
+                        except ValueError:
+                            send(chat, "That's not a number. Enter the gift card amount in rupees, like 500")
+                            continue
+                        if inr < MIN_GIFTCARD_INR:
+                            send(chat, f"Minimum gift card amount is ₹{MIN_GIFTCARD_INR:,}. Enter a bigger amount:")
+                            continue
+                        if inr > MAX_GIFTCARD_INR:
+                            send(chat, f"That's too big for one gift card. Enter an amount up to ₹{MAX_GIFTCARD_INR:,}:")
+                            continue
+                        waiting_gc_amount.discard(chat)
+                        oid = new_oid()
+                        order_ids[chat] = oid
+                        gc_orders[chat] = {"oid": oid, "brand": "amazon", "inr": inr,
+                                           "usdt": giftcard_usdt_for(inr),
+                                           "status": "awaiting_payment",
+                                           "ts": int(time.time())}
+                        gc_flow.add(chat)
+                        hide_main_menu(chat)
+                        send_gc_wallet(chat, gc_orders[chat])
                     elif chat in waiting_amount:
                         try:
                             amt = float(text.replace("$", "").replace(",", ""))
@@ -1215,6 +1297,7 @@ def bot_loop():
                         waiting_acct.pop(chat, None)
                         waiting_phone.pop(chat, None)
                         reset_recharge(chat)
+                        reset_giftcard(chat)
                         send(chat, WELCOME, KB)
                     elif data == "sell":
                         track_main_menu_message(chat, cb["message"].get("message_id"))
@@ -1358,6 +1441,119 @@ def bot_loop():
                             upi_payout_collection.discard(target)
                             send(target, "❌ Your order was rejected by the team. If you think this is a mistake, message the admin.", KB)
                             send(ADMIN, f"🚫 {actor_name} (@{actor_un}, id {actor_id}) rejected order {order_ids.get(target, '?')} (${amt:g}) from user {target}. They've been notified.")
+                    elif data == "giftcard":
+                        existing = gc_orders.get(chat)
+                        if existing and existing.get("status") == "awaiting_payment":
+                            waiting_gc_amount.discard(chat)
+                            track_main_menu_message(chat, cb["message"].get("message_id"))
+                            send(chat, "You already have a gift card order open. Here are the payment details again:")
+                            send_gc_wallet(chat, existing)
+                            continue
+                        if order_flow_active(chat):
+                            call("answerCallbackQuery", callback_query_id=cb["id"],
+                                 text="Finish or cancel your current order first")
+                            continue
+                        track_main_menu_message(chat, cb["message"].get("message_id"))
+                        reset_giftcard(chat)
+                        send_gc_brand_choice(chat)
+                    elif data == "gc:amazon":
+                        existing = gc_orders.get(chat)
+                        if existing and existing.get("status") == "awaiting_payment":
+                            waiting_gc_amount.discard(chat)
+                            send(chat, "You already have a gift card order open. Here are the payment details again:")
+                            send_gc_wallet(chat, existing)
+                            continue
+                        if order_flow_active(chat):
+                            call("answerCallbackQuery", callback_query_id=cb["id"],
+                                 text="Finish or cancel your current order first")
+                            continue
+                        reset_giftcard(chat)
+                        waiting_gc_amount.add(chat)
+                        send(chat, "🛒 Amazon Gift Card!\n\n"
+                                   f"How much do you want? Enter the amount in rupees (minimum ₹{MIN_GIFTCARD_INR:,}, "
+                                   f"maximum ₹{MAX_GIFTCARD_INR:,}).\n\n"
+                                   f"You pay in USDT at {GIFTCARD_INR_PER_USD:g}rs per $1.")
+                    elif data == "gc:flipkart":
+                        call("answerCallbackQuery", callback_query_id=cb["id"],
+                             text="Flipkart gift cards are coming soon")
+                        send(chat, "🛍️ Flipkart Gift Card: coming soon 🚧\n\n"
+                                   "We're adding it shortly. Amazon gift cards are available now.", [[
+                            {"text": "🛒 Amazon Gift Card", "callback_data": "gc:amazon"},
+                        ]])
+                    elif data == "gcconfirm":
+                        order = gc_orders.get(chat)
+                        if not order or order.get("status") != "awaiting_payment":
+                            send(chat, "No active gift card order. Tap 🎁 Buy Gift Card to start one.", KB)
+                            continue
+                        order["status"] = "awaiting_approval"
+                        hide_main_menu(chat)
+                        gc_flow.add(chat)
+                        send(chat, f"⏳ Merchant is checking your payment. You'll get a message here as soon as it's accepted.\n\n🧾 Order ID: {order['oid']}")
+                        send(ADMIN, f"🔔 GIFT CARD ORDER, APPROVAL NEEDED\n\n🧾 Order ID: {order['oid']}\n\n"
+                                    f"{name} (@{username}, id {chat}) says they paid\n"
+                                    f"{GIFTCARD_BRANDS.get(order['brand'], 'Gift Card')}: ₹{order['inr']:,}\n"
+                                    f"Expected: ${fmt_usd(order['usdt'])} USDT\n\n"
+                                    "Check the USDT in the wallet, then accept or reject:", [[
+                            {"text": "✅ Accept order", "callback_data": f"gap:{chat}"},
+                            {"text": "❌ Reject order", "callback_data": f"grj:{chat}"},
+                        ]])
+                    elif data == "gccancel":
+                        order = reset_giftcard(chat)
+                        hide_main_menu(chat)
+                        if order:
+                            send(chat, "❌ Gift card order cancelled. No payment was expected. Tap 🎁 Buy Gift Card anytime to start again.", KB)
+                            send(ADMIN, f"🚫 {name} (@{username}, id {chat}) cancelled gift card order {order['oid']} (₹{order['inr']:,}).")
+                        else:
+                            send(chat, "No active gift card order. Tap 🎁 Buy Gift Card to start one.", KB)
+                    elif data.startswith("gap:") or data.startswith("grj:"):
+                        if chat not in ADMINS:
+                            call("answerCallbackQuery", callback_query_id=cb["id"])
+                            continue
+                        target = int(data.split(":")[1])
+                        order = gc_orders.get(target)
+                        if not order or order.get("status") != "awaiting_approval":
+                            send(ADMIN, "No gift card order waiting for approval from that user (maybe already handled or they cancelled).")
+                        elif data.startswith("gap:"):
+                            order["status"] = "awaiting_fulfilment"
+                            gc_flow.add(target)
+                            send(target, f"🎉 Order ACCEPTED! 🧾 {order['oid']}\n\n"
+                                         f"🎁 {GIFTCARD_BRANDS.get(order['brand'], 'Gift Card')}: ₹{order['inr']:,}\n\n"
+                                         "Payment received. Our team is preparing your gift card now. "
+                                         "The gift card code is sent manually by the team right here in this chat, "
+                                         "so it can take a little while. Thanks for waiting!")
+                            send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) accepted gift card order {order['oid']} "
+                                        f"(₹{order['inr']:,}, {GIFTCARD_BRANDS.get(order['brand'], 'Gift Card')}) from user {target}.\n\n"
+                                        f"Buy the ₹{order['inr']:,} gift card yourself, send the code to {name} in this chat, "
+                                        "then tap a button:", [[
+                                {"text": "✅ Code sent", "callback_data": f"gcsent:{target}"},
+                                {"text": "🚫 Can't fulfil", "callback_data": f"gcfail:{target}"},
+                            ]])
+                        else:
+                            reset_giftcard(target)
+                            hide_main_menu(target)
+                            send(target, "❌ Your gift card order was rejected by the team. If you think this is a mistake, message the admin.", KB)
+                            send(ADMIN, f"🚫 {actor_name} (@{actor_un}, id {actor_id}) rejected gift card order {order['oid']} "
+                                        f"(₹{order['inr']:,}) from user {target}. They've been notified.")
+                    elif data.startswith("gcsent:") or data.startswith("gcfail:"):
+                        if chat not in ADMINS:
+                            call("answerCallbackQuery", callback_query_id=cb["id"])
+                            continue
+                        target = int(data.split(":")[1])
+                        order = gc_orders.get(target)
+                        if not order:
+                            send(ADMIN, "No gift card order found for that user.")
+                        elif data.startswith("gcsent:"):
+                            reset_giftcard(target)
+                            send(target, f"🎉 Gift card done! ₹{order['inr']:,} "
+                                         f"{GIFTCARD_BRANDS.get(order['brand'], 'Gift Card')} delivered.\n\n"
+                                         "Thanks for using P2P.X! Tap 🎁 Buy Gift Card for another one.", KB)
+                            send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) marked gift card {order['oid']} done: "
+                                        f"₹{order['inr']:,} to user {target}. User notified.")
+                        else:
+                            reset_giftcard(target)
+                            send(target, "❌ We couldn't complete your gift card order. Message the admin and we'll sort it out or refund your USDT.", KB)
+                            send(ADMIN, f"🚫 {actor_name} (@{actor_un}, id {actor_id}) marked gift card {order['oid']} NOT done "
+                                        f"(₹{order['inr']:,} for user {target}). User notified. Refund or fix owed.")
                     elif data == "recharge":
                         existing = recharge_orders.get(chat)
                         if existing and existing.get("status") == "awaiting_payment":
