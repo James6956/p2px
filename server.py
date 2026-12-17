@@ -1559,11 +1559,10 @@ def bot_loop():
                             send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) accepted gift card order {order['oid']} "
                                         f"(₹{order['inr']:,}, {GIFTCARD_BRANDS.get(order['brand'], 'Gift Card')}) from user {target}.\n\n"
                                         f"Buy the ₹{order['inr']:,} gift card yourself, then send the code to the customer. "
-                                        "Tap 🔑 Send code to type or paste the code and I'll forward it to them, "
-                                        "or use the other buttons:", [[
+                                        "Tap 🔑 Send code to type or paste the code and I'll forward it to them and close the order. "
+                                        "If you can't get the card, tap 🚫 Can't fulfil.", [[
                                 {"text": "🔑 Send code to user", "callback_data": f"gccode:{target}"},
                             ], [
-                                {"text": "✅ Code sent", "callback_data": f"gcsent:{target}"},
                                 {"text": "🚫 Can't fulfil", "callback_data": f"gcfail:{target}"},
                             ]])
                         else:
@@ -1592,7 +1591,7 @@ def bot_loop():
                                     f"Customer id: {target}\n\n"
                                     "Paste the code exactly as it appears on the Amazon gift card in your next message and "
                                     "I'll forward it to the customer straight away. Type cancel to stop.")
-                    elif data.startswith("gcsent:") or data.startswith("gcfail:"):
+                    elif data.startswith("gcfail:"):
                         if chat not in ADMINS:
                             call("answerCallbackQuery", callback_query_id=cb["id"])
                             continue
@@ -1600,13 +1599,6 @@ def bot_loop():
                         order = gc_orders.get(target)
                         if not order:
                             send(ADMIN, "No gift card order found for that user.")
-                        elif data.startswith("gcsent:"):
-                            reset_giftcard(target)
-                            send(target, f"🎉 Gift card done! ₹{order['inr']:,} "
-                                         f"{GIFTCARD_BRANDS.get(order['brand'], 'Gift Card')} delivered.\n\n"
-                                         "Thanks for using P2P.X! Tap 🎁 Buy Gift Card for another one.", KB)
-                            send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) marked gift card {order['oid']} done: "
-                                        f"₹{order['inr']:,} to user {target}. User notified.")
                         else:
                             reset_giftcard(target)
                             send(target, "❌ We couldn't complete your gift card order. Message the admin and we'll sort it out or refund your USDT.", KB)
