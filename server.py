@@ -195,10 +195,10 @@ try:
     GIFTCARD_INR_PER_USD = float(os.environ.get("P2PX_GIFTCARD_RATE") or GIFTCARD_INR_PER_USD)
 except ValueError:
     print("bad P2PX_GIFTCARD_RATE, using", GIFTCARD_INR_PER_USD, flush=True)
-# Conservative bounds for a manually fulfilled order: the smallest Amazon India
-# gift card we can order and a cap that keeps one mistaken typo from creating a
-# huge manual order.
-MIN_GIFTCARD_INR = 100
+# Conservative bounds for a manually fulfilled order: the smallest gift card we
+# sell (set to ₹10 by the team) and a cap that keeps one mistaken typo from
+# creating a huge manual order.
+MIN_GIFTCARD_INR = 10
 MAX_GIFTCARD_INR = 10000
 GIFTCARD_BRANDS = {"amazon": "Amazon Gift Card", "flipkart": "Flipkart Gift Card"}
 
@@ -706,6 +706,9 @@ waiting_rc_state = set()      # chats that should type their state
 waiting_gc_amount = set()     # chats that should type the gift card rupee amount
 gc_flow = set()               # chats inside a gift card order (hides the main menu)
 gc_orders = {}                # chat -> {"oid","brand","inr","usdt","status","ts"}
+# admin chat -> customer chat whose gift card code we are waiting for the admin
+# to type. Kept apart from the customer-side sets so one never resets the other.
+waiting_gc_code = {}
 
 # Network providers the merchant can recharge. Keep these three exact labels:
 # the admin notification shows the chosen one and the merchant uses it to pick
@@ -953,7 +956,39 @@ def bot_loop():
                     name = msg["chat"].get("first_name", "")
                     username = msg["chat"].get("username", "no username")
                     text = msg.get("text", "").strip()
-                    if text == "▶️ Start":
+                    if chat in waiting_gc_code:
+                        # An admin is typing the Amazon gift card code for the
+                        # customer we accepted. The customer never types here.
+                        target = waiting_gc_code.get(chat)
+                        order = gc_orders.get(target) if target is not None else None
+                        code = text.strip()
+                        if code.lower() in ("cancel", "/cancel"):
+                            waiting_gc_code.pop(chat, None)
+                            send(ADMIN, "Okay, nothing was sent. The order is still open, tap 🔑 Send code when you have the code.")
+                            continue
+                        if not order or order.get("status") not in ("awaiting_fulfilment", "awaiting_approval"):
+                            waiting_gc_code.pop(chat, None)
+                            send(ADMIN, "That gift card order is no longer open, so no code was sent. Check the order first.")
+                            continue
+                        if not (4 <= len(code) <= 200) or "\n" in code:
+                            send(ADMIN, "That doesn't look like a gift card code. Paste the full code from the Amazon gift card, or type cancel:")
+                            continue
+                        waiting_gc_code.pop(chat, None)
+                        order["code"] = code
+                        order["status"] = "delivered"
+                        from html import escape as _html_escape
+                        gc_brand = GIFTCARD_BRANDS.get(order["brand"], "Gift Card")
+                        gc_oid = order["oid"]
+                        gc_inr = order["inr"]
+                        reset_giftcard(target)
+                        send(target, f"🔑 Your gift card code is here!\n\n"
+                                     f"🎁 {gc_brand}: ₹{gc_inr:,}\n🧾 Order ID: {gc_oid}\n\n"
+                                     f"Code: <code>{_html_escape(code)}</code>\n\n"
+                                     "How to redeem on Amazon: Account > Gift cards > Redeem a gift card, then paste the code above.\n\n"
+                                     "Thanks for using P2P.X!", main_menu_keyboard(target), pm="HTML")
+                        send(ADMIN, f"✅ Gift card code for order {gc_oid} (₹{gc_inr:,}, {gc_brand}) sent to user {target}. "
+                                    "The order is closed and the customer has been notified.")
+                    elif text == "▶️ Start":
                         # This was the label of the old persistent reply-keyboard
                         # button, not a bot command. Consume it during either
                         # active flow so it cannot trigger the generic welcome.
@@ -1523,8 +1558,11 @@ def bot_loop():
                                          "so it can take a little while. Thanks for waiting!")
                             send(ADMIN, f"✅ {actor_name} (@{actor_un}, id {actor_id}) accepted gift card order {order['oid']} "
                                         f"(₹{order['inr']:,}, {GIFTCARD_BRANDS.get(order['brand'], 'Gift Card')}) from user {target}.\n\n"
-                                        f"Buy the ₹{order['inr']:,} gift card yourself, send the code to {name} in this chat, "
-                                        "then tap a button:", [[
+                                        f"Buy the ₹{order['inr']:,} gift card yourself, then send the code to the customer. "
+                                        "Tap 🔑 Send code to type or paste the code and I'll forward it to them, "
+                                        "or use the other buttons:", [[
+                                {"text": "🔑 Send code to user", "callback_data": f"gccode:{target}"},
+                            ], [
                                 {"text": "✅ Code sent", "callback_data": f"gcsent:{target}"},
                                 {"text": "🚫 Can't fulfil", "callback_data": f"gcfail:{target}"},
                             ]])
@@ -1534,6 +1572,26 @@ def bot_loop():
                             send(target, "❌ Your gift card order was rejected by the team. If you think this is a mistake, message the admin.", KB)
                             send(ADMIN, f"🚫 {actor_name} (@{actor_un}, id {actor_id}) rejected gift card order {order['oid']} "
                                         f"(₹{order['inr']:,}) from user {target}. They've been notified.")
+                    elif data.startswith("gccode:"):
+                        if chat not in ADMINS:
+                            call("answerCallbackQuery", callback_query_id=cb["id"])
+                            continue
+                        target = int(data.split(":")[1])
+                        order = gc_orders.get(target)
+                        if not order or order.get("status") not in ("awaiting_fulfilment", "awaiting_approval"):
+                            call("answerCallbackQuery", callback_query_id=cb["id"],
+                                 text="That order is not open")
+                            send(ADMIN, "No open gift card order for that user (the code may already be sent, or the order was cancelled).")
+                            continue
+                        call("answerCallbackQuery", callback_query_id=cb["id"],
+                             text="Send me the gift card code")
+                        waiting_gc_code[chat] = target
+                        send(ADMIN, f"🔑 Send the gift card code\n\n"
+                                    f"Order: {order['oid']}\n"
+                                    f"{GIFTCARD_BRANDS.get(order['brand'], 'Gift Card')}: ₹{order['inr']:,}\n"
+                                    f"Customer id: {target}\n\n"
+                                    "Paste the code exactly as it appears on the Amazon gift card in your next message and "
+                                    "I'll forward it to the customer straight away. Type cancel to stop.")
                     elif data.startswith("gcsent:") or data.startswith("gcfail:"):
                         if chat not in ADMINS:
                             call("answerCallbackQuery", callback_query_id=cb["id"])
