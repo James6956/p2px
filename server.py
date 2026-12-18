@@ -1,6 +1,18 @@
 import json, urllib.request, os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+# PWA assets live next to index.html; served read-only, no state, no API impact.
+PWA_FILES = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8", "public, max-age=600"),
+    "/sw.js": ("sw.js", "application/javascript; charset=utf-8", "no-cache"),
+    "/icon-192.png": ("icon-192.png", "image/png", "public, max-age=86400"),
+    "/icon-512.png": ("icon-512.png", "image/png", "public, max-age=86400"),
+    "/icon-maskable-512.png": ("icon-maskable-512.png", "image/png", "public, max-age=86400"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png", "public, max-age=86400"),
+    "/favicon-32.png": ("favicon-32.png", "image/png", "public, max-age=86400"),
+    "/favicon.ico": ("favicon.ico", "image/x-icon", "public, max-age=86400"),
+}
+
 TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 ADMINS = [1817225234, 5538515530, 2025705698, 2105831616]
 ADMIN = ADMINS[0]
@@ -61,10 +73,26 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.end_headers()
         self.wfile.write(body.encode() if isinstance(body, str) else body)
+    def _pwa(self, name, ctype, cache):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+        try:
+            with open(path, "rb") as f:
+                body = f.read()
+        except OSError:
+            self._send(404, "not found")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", cache)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")) as f:
                 self._send(200, f.read())
+        elif self.path.split("?")[0] in PWA_FILES:
+            self._pwa(*PWA_FILES[self.path.split("?")[0]])
         elif self.path == "/api/ping":
             self._send(200, json.dumps({"ok": True}))
         elif self.path.startswith("/api/status"):
@@ -73,9 +101,42 @@ class H(BaseHTTPRequestHandler):
             oid = (q.get("id") or [""])[0]
             o = web_orders.get(oid)
             if o:
-                self._send(200, json.dumps({"ok": True, "status": o["status"]}))
+                # status is public (same as before, anyone with the id can track);
+                # the payout details, the gift card code and the proof image need
+                # the private token that was handed to the browser when it ordered.
+                out = {"ok": True, "status": o["status"], "kind": o.get("kind") or o.get("mode") or "upi"}
+                if _web_token_ok(o, (q.get("tok") or [""])[0]):
+                    out.update({"amt": o.get("amt"), "inr": o.get("inr"), "id": oid,
+                                "cancellable": o.get("status") in WEB_CANCELLABLE,
+                                "proof": o.get("proof"),
+                                "brand": o.get("brand"), "phone": o.get("phone"),
+                                "provider": o.get("provider"), "state": o.get("state")})
+                    if o.get("status") == "delivered" and o.get("code"):
+                        out["code"] = o["code"]
+                self._send(200, json.dumps(out))
             else:
                 self._send(404, json.dumps({"ok": False}))
+        elif self.path.startswith("/api/proof"):
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            oid = (q.get("id") or [""])[0]
+            o = web_orders.get(oid)
+            if not o or not _web_token_ok(o, (q.get("tok") or [""])[0]) or o.get("proof") != "ready":
+                self._send(404, "not found")
+                return
+            path = os.path.join(WEB_PROOF_DIR, f"{oid}.jpg")
+            try:
+                with open(path, "rb") as f:
+                    body = f.read()
+            except OSError:
+                self._send(404, "not found")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self._send(404, "not found")
     def do_POST(self):
@@ -90,7 +151,9 @@ class H(BaseHTTPRequestHandler):
                 inr = int(round(amt * SITE_RATE[mode]))
                 oid = new_oid()
                 qr_mode = bool(o.get("qr"))
-                web_orders[oid] = {"amt": amt, "inr": inr, "mode": mode, "upi": o.get("upi"),
+                tok = _new_web_token()
+                web_orders[oid] = {"amt": amt, "inr": inr, "mode": mode, "kind": mode, "tok": tok,
+                                   "upi": o.get("upi"),
                                    "acct": o.get("account"), "phone": o.get("phone"),
                                    "ref": (o.get("ref") or "")[:20],
                                    "status": "awaiting_qr" if qr_mode else "awaiting", "ts": int(time.time())}
@@ -105,7 +168,7 @@ class H(BaseHTTPRequestHandler):
                     call("sendMessage", chat_id=ADMIN, text=(f"🌐 WEBSITE ORDER #{oid} ({tag})\n\nAmount: ${amt:g}\nPayout: ₹{inr:,}\n{detail}\n\nOn-chain watch is running. Tap ✅ when you see the USDT, then pay the rupees and tap 💸."), reply_markup={"inline_keyboard": wkb})
                 except Exception as e:
                     print("web admin notify failed:", e, flush=True)
-                self._send(200, json.dumps({"ok": True, "id": oid, "status": "awaiting"}))
+                self._send(200, json.dumps({"ok": True, "id": oid, "status": "awaiting", "tok": tok, "inr": inr}))
             except Exception as e:
                 print("order err:", e, flush=True)
                 self._send(400, json.dumps({"ok": False}))
@@ -125,7 +188,8 @@ class H(BaseHTTPRequestHandler):
                     if mode not in SITE_RATE or amt < (100 if mode == "cdm" else 0.1):
                         raise ValueError("bad order rebuild")
                     inr = int(round(amt * SITE_RATE[mode]))
-                    order = {"amt": amt, "inr": inr, "mode": mode, "upi": None,
+                    order = {"amt": amt, "inr": inr, "mode": mode, "kind": mode,
+                             "upi": None, "tok": _new_web_token(),
                              "acct": d.get("account"), "phone": d.get("phone"),
                              "ref": (d.get("ref") or "")[:20], "status": "awaiting", "ts": int(time.time())}
                     if not oid:
@@ -159,6 +223,75 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 print("qr upload err:", e, flush=True)
                 self._send(200, json.dumps({"ok": False, "err": "Upload failed, try again"}))
+        elif self.path in ("/api/giftcard", "/api/recharge"):
+            # Same shape as /api/order: validate, write one record, tell the team.
+            # No crypto is moved here and the amount is always computed server side.
+            try:
+                o = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                if self.path == "/api/giftcard":
+                    result, err = create_web_giftcard(o)
+                else:
+                    result, err = create_web_recharge(o)
+                if err:
+                    self._send(200, json.dumps({"ok": False, "err": err}))
+                    return
+                self._send(200, json.dumps({"ok": True, **result}))
+            except Exception as e:
+                print("web order err:", e, flush=True)
+                self._send(200, json.dumps({"ok": False, "err": "Could not place the order, try again"}))
+        elif self.path == "/api/cancel":
+            # Customer cancels their own order from the order page. Only while the
+            # USDT is still unseen: once a payment is detected the team must settle it.
+            try:
+                o = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                oid = str(o.get("id") or "").strip()
+                order = web_orders.get(oid)
+                if not order or not _web_token_ok(order, o.get("tok")):
+                    self._send(200, json.dumps({"ok": False, "err": "Order not found on this device"}))
+                    return
+                if order.get("status") not in WEB_CANCELLABLE:
+                    self._send(200, json.dumps({"ok": False, "err": "This order can't be cancelled now. Message support with your order id."}))
+                    return
+                order["status"] = "cancelled"
+                _web_save()
+                try:
+                    call("sendMessage", chat_id=ADMIN, text=(
+                        f"🚫 WEBSITE ORDER #{oid} cancelled by the customer before payment was seen.\n"
+                        f"Amount: ${order.get('amt'):g} / ₹{order.get('inr', 0):,}"))
+                except Exception as e:
+                    print("web cancel notify failed:", e, flush=True)
+                self._send(200, json.dumps({"ok": True, "status": "cancelled"}))
+            except Exception as e:
+                print("web cancel err:", e, flush=True)
+                self._send(200, json.dumps({"ok": False, "err": "Could not cancel, try again"}))
+        elif self.path == "/api/proof":
+            # Ask the team for a payment screenshot. The admin sends the photo in
+            # Telegram and the site then shows it on this order page only.
+            try:
+                o = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                oid = str(o.get("id") or "").strip()
+                order = web_orders.get(oid)
+                if not order or not _web_token_ok(order, o.get("tok")):
+                    self._send(200, json.dumps({"ok": False, "err": "Order not found on this device"}))
+                    return
+                if order.get("status") in ("cancelled", "rejected"):
+                    self._send(200, json.dumps({"ok": False, "err": "This order is closed"}))
+                    return
+                order["proof"] = "ready" if order.get("proof") == "ready" else "requested"
+                _web_save()
+                if order["proof"] == "requested":
+                    try:
+                        call("sendMessage", chat_id=ADMIN, text=(
+                            f"📸 WEBSITE ORDER #{oid}: the customer asked for a payment screenshot proof.\n"
+                            f"Amount: ${order.get('amt'):g} / ₹{order.get('inr', 0):,}"),
+                            reply_markup={"inline_keyboard": [[
+                                {"text": "📸 Send proof photo", "callback_data": f"wproof:{oid}"}]]})
+                    except Exception as e:
+                        print("web proof notify failed:", e, flush=True)
+                self._send(200, json.dumps({"ok": True, "proof": order["proof"]}))
+            except Exception as e:
+                print("web proof err:", e, flush=True)
+                self._send(200, json.dumps({"ok": False, "err": "Could not send the request"}))
         else:
             self._send(404, "not found")
 
@@ -642,6 +775,168 @@ def _web_load():
 
 _web_load()
 
+# ===== website orders beyond the sell flow: gift card, mobile recharge, proof =====
+# Everything here writes into the same web_orders dict the sell flow already uses,
+# so the on-chain watcher, the /api/status polling and the admin buttons stay one
+# code path. Nothing touches crypto itself: a website order is only ever a record
+# the team fulfils by hand, exactly like the bot.
+import secrets as _secrets, hmac as _hmac
+
+WEB_GIFT_KINDS = ("giftcard", "recharge")   # orders the team approves by hand
+WEB_CANCELLABLE = ("awaiting", "awaiting_qr")  # nothing has been seen on-chain yet
+WEB_PROOF_DIR = os.path.join(REF_DATA_DIR, "web_proofs")
+MAX_PROOF_BYTES = 5_000_000
+web_waiting_code = {}   # admin chat -> web order id whose gift card code is being typed
+web_proof_reply = {}    # admin chat -> web order id that the next admin photo belongs to
+
+
+def _new_web_token():
+    """Unguessable per-order token so a 6-digit id alone can't read a code or cancel."""
+    return _secrets.token_hex(16)
+
+
+def _web_token_ok(order, tok):
+    want = str((order or {}).get("tok") or "")
+    got = str(tok or "").strip()
+    return bool(want) and _hmac.compare_digest(want, got)
+
+
+def _clean_inr(value):
+    """Rupee amount from a web form: digits only after stripping 1,000 style commas."""
+    try:
+        raw = str(value).replace("₹", "").replace(",", "").strip()
+        if not raw:
+            return None
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if v != v or v in (float("inf"), float("-inf")):
+        return None
+    return int(round(v))
+
+
+def _web_new_id():
+    oid = new_oid()
+    for _ in range(50):
+        if oid not in web_orders:
+            return oid
+        oid = new_oid()
+    raise RuntimeError("could not allocate an order id")
+
+
+def _web_save_and_notify(oid, order, text, keyboard):
+    _web_save()
+    try:
+        call("sendMessage", chat_id=ADMIN, text=text, reply_markup={"inline_keyboard": keyboard})
+    except Exception as e:
+        print("web admin notify failed:", e, flush=True)
+
+
+def create_web_giftcard(payload):
+    """Create an Amazon gift card order. Returns (order, err)."""
+    inr = _clean_inr(payload.get("inr"))
+    if inr is None:
+        return None, "Enter the gift card amount in rupees"
+    if inr < MIN_GIFTCARD_INR:
+        return None, f"Minimum gift card amount is ₹{MIN_GIFTCARD_INR:,}"
+    if inr > MAX_GIFTCARD_INR:
+        return None, f"That's too big for one gift card. Maximum is ₹{MAX_GIFTCARD_INR:,}"
+    brand = str(payload.get("brand") or "amazon").strip().lower()
+    if brand != "amazon":
+        # Flipkart is "coming soon" in the bot, so the site stays on Amazon only.
+        return None, "Flipkart gift cards are coming soon. Amazon is available now."
+    oid = _web_new_id()
+    tok = _new_web_token()
+    order = {"kind": "giftcard", "brand": brand, "mode": "giftcard", "amt": giftcard_usdt_for(inr),
+             "inr": inr, "status": "awaiting", "ts": int(time.time()), "tok": tok,
+             "upi": None, "acct": None, "phone": None, "code": None, "proof": None}
+    web_orders[oid] = order
+    _web_save_and_notify(oid, order,
+        (f"🌐 WEBSITE GIFT CARD ORDER #{oid}\n\n{GIFTCARD_BRANDS[brand]}: ₹{inr:,}\n"
+         f"Expected: ${fmt_usd(order['amt'])} USDT\n\n"
+         "On-chain watch is running. Tap ✅ when you see the USDT, then buy the card and send the code."),
+        [[{"text": "✅ USDT received", "callback_data": f"webr:{oid}"},
+          {"text": "🚫 Cancel", "callback_data": f"webc:{oid}"}]])
+    return {"id": oid, "tok": tok, "inr": inr, "usdt": order["amt"], "brand": brand}, None
+
+
+def _clean_web_phone(value):
+    phone = str(value or "").replace(" ", "").replace("-", "").strip()
+    if phone.startswith("+91"):
+        phone = phone[3:]
+    if phone.startswith("91") and len(phone) == 12:
+        phone = phone[2:]
+    if phone.startswith("0") and len(phone) == 11:
+        phone = phone[1:]
+    return phone if phone.isdigit() and len(phone) == 10 and phone[0] in "6789" else None
+
+
+def create_web_recharge(payload):
+    """Create a mobile recharge order. Returns (result, err)."""
+    inr = _clean_inr(payload.get("inr"))
+    if inr is None:
+        return None, "Enter the recharge amount in rupees"
+    if inr < MIN_RECHARGE_INR:
+        return None, f"Minimum recharge is ₹{MIN_RECHARGE_INR}"
+    if inr > MAX_RECHARGE_INR:
+        return None, f"That's too big for one recharge. Maximum is ₹{MAX_RECHARGE_INR:,}"
+    phone = _clean_web_phone(payload.get("phone"))
+    if not phone:
+        return None, "Enter the 10-digit mobile number to recharge"
+    provider = match_recharge_provider(payload.get("provider"))
+    if not provider:
+        return None, "Pick the network: Jio, Vi or Airtel"
+    state_name = " ".join(str(payload.get("state") or "").split())
+    if not (2 <= len(state_name) <= 40) or any(ch.isdigit() for ch in state_name):
+        return None, "Enter your state name, like Maharashtra"
+    oid = _web_new_id()
+    tok = _new_web_token()
+    order = {"kind": "recharge", "mode": "recharge", "amt": recharge_usdt_for(inr), "inr": inr,
+             "phone": phone, "provider": provider, "state": state_name.title(),
+             "status": "awaiting", "ts": int(time.time()), "tok": tok,
+             "upi": None, "acct": None, "code": None, "proof": None}
+    web_orders[oid] = order
+    _web_save_and_notify(oid, order,
+        (f"🌐 WEBSITE RECHARGE ORDER #{oid}\n\nRecharge: ₹{inr:,}\n"
+         f"Expected: ${fmt_usd(order['amt'])} USDT\n"
+         f"Mobile: {phone}\nNetwork: {provider}\nState: {order['state']}\n\n"
+         "On-chain watch is running. Tap ✅ when you see the USDT, do the recharge, then mark it done."),
+        [[{"text": "✅ USDT received", "callback_data": f"webr:{oid}"},
+          {"text": "🚫 Cancel", "callback_data": f"webc:{oid}"}]])
+    return {"id": oid, "tok": tok, "inr": inr, "usdt": order["amt"],
+            "phone": phone, "provider": provider, "state": order["state"]}, None
+
+
+def web_admin_accept(oid):
+    """Team accepts a website gift card / recharge order after checking the USDT."""
+    order = web_orders.get(oid)
+    if not order or order.get("kind") not in WEB_GIFT_KINDS:
+        return "No such website order."
+    if order.get("status") not in ("awaiting", "seen"):
+        return f"Order #{oid} is already {order.get('status')}."
+    order["status"] = "accepted"
+    _web_save()
+    if order["kind"] == "giftcard":
+        return (f"✅ Accepted website gift card order #{oid} (₹{order['inr']:,}).\n\n"
+                "Buy the gift card, then send the code to the customer's order page:\n"
+                "tap 🔑 Send code and paste it.")
+    return (f"✅ Accepted website recharge order #{oid} (₹{order['inr']:,} to {order['phone']}, "
+            f"{order['provider']}, {order['state']}).\n\nDo the recharge, then tap ✅ Recharge done.")
+
+
+def web_admin_buttons(oid):
+    """Buttons the admin gets after accepting a website gift card / recharge order."""
+    order = web_orders.get(oid) or {}
+    if order.get("kind") == "giftcard":
+        return [[{"text": "🔑 Send code to customer", "callback_data": f"wcode:{oid}"}],
+                [{"text": "🚫 Can't fulfil", "callback_data": f"wgr:{oid}"}]]
+    if order.get("kind") == "recharge":
+        return [[{"text": "✅ Recharge done", "callback_data": f"wgd:{oid}"},
+                 {"text": "🚫 Can't do it", "callback_data": f"wgr:{oid}"}]]
+    return [[{"text": "💸 Paid", "callback_data": f"webd:{oid}"},
+             {"text": "🚫 Cancel", "callback_data": f"webc:{oid}"}]]
+
+
 def web_watch():
     while True:
         try:
@@ -652,6 +947,23 @@ def web_watch():
                     if hit:
                         o["alerted"] = True
                         changed = True
+                        if o.get("kind") in WEB_GIFT_KINDS:
+                            # gift card / recharge still need a human to accept and fulfil
+                            o["status"] = "seen"
+                            o["tx"] = hit["tx"]
+                            _web_save()
+                            kind_label = "GIFT CARD" if o["kind"] == "giftcard" else "RECHARGE"
+                            try:
+                                call("sendMessage", chat_id=ADMIN, text=(
+                                    f"✅ USDT detected on-chain for WEBSITE {kind_label} order #{oid} "
+                                    f"(${o['amt']:g}, ₹{o['inr']:,}).\n\nAccept it to fulfil, or reject it."),
+                                    reply_markup={"inline_keyboard": [[
+                                        {"text": "✅ Accept order", "callback_data": f"wga:{oid}"},
+                                        {"text": "🚫 Reject order", "callback_data": f"wgr:{oid}"},
+                                    ]]})
+                            except Exception as e:
+                                print("web watch notify failed:", e, flush=True)
+                            continue
                         o["status"] = "payout"
                         _web_save()
                         try:
@@ -956,6 +1268,30 @@ def bot_loop():
                     name = msg["chat"].get("first_name", "")
                     username = msg["chat"].get("username", "no username")
                     text = msg.get("text", "").strip()
+                    if chat in web_waiting_code:
+                        # Admin is pasting the Amazon gift card code for a WEBSITE
+                        # order. It is stored on the order, never sent to Telegram,
+                        # and the customer's own order page shows it.
+                        w_oid = web_waiting_code.get(chat)
+                        w_order = web_orders.get(w_oid) if w_oid else None
+                        w_code = text.strip()
+                        if w_code.lower() in ("cancel", "/cancel"):
+                            web_waiting_code.pop(chat, None)
+                            send(ADMIN, "Okay, nothing saved. The order is still open, tap 🔑 Send code when you have it.")
+                            continue
+                        if not w_order or w_order.get("kind") != "giftcard":
+                            web_waiting_code.pop(chat, None)
+                            send(ADMIN, "That website order is gone, so no code was saved.")
+                            continue
+                        if not (4 <= len(w_code) <= 200) or "\n" in w_code:
+                            send(ADMIN, "That doesn't look like a gift card code. Paste the full code, or type cancel:")
+                            continue
+                        web_waiting_code.pop(chat, None)
+                        w_order["code"] = w_code
+                        w_order["status"] = "delivered"
+                        _web_save()
+                        send(ADMIN, f"✅ Code saved for website order #{w_oid}. The customer's order page now shows it.")
+                        continue
                     if chat in waiting_gc_code:
                         # An admin is typing the Amazon gift card code for the
                         # customer we accepted. The customer never types here.
@@ -1049,6 +1385,28 @@ def bot_loop():
                             {"text": "✅ Payment done", "callback_data": f"adm_done:{chat}"},
                             {"text": "🚫 Order cancelled", "callback_data": f"adm_cancel:{chat}"},
                         ]])
+                    elif chat in ADMINS and msg.get("photo") and chat in web_proof_reply:
+                        w_oid = web_proof_reply.pop(chat)
+                        try:
+                            file_id = msg["photo"][-1]["file_id"]
+                            gp = call("getFile", file_id=file_id)
+                            path = gp["result"]["file_path"]
+                            with urllib.request.urlopen(f"https://api.telegram.org/file/bot{TOKEN}/{path}", timeout=30) as resp:
+                                data = resp.read(MAX_PROOF_BYTES + 1)
+                            if len(data) > MAX_PROOF_BYTES:
+                                raise ValueError("proof too big")
+                            if not web_orders.get(w_oid):
+                                raise ValueError("no such web order")
+                            os.makedirs(WEB_PROOF_DIR, exist_ok=True)
+                            with open(os.path.join(WEB_PROOF_DIR, f"{w_oid}.jpg"), "wb") as f:
+                                f.write(data)
+                            web_orders[w_oid]["proof"] = "ready"
+                            _web_save()
+                            send(ADMIN, f"✅ Proof attached to website order #{w_oid}. The customer sees it on their order page.")
+                        except Exception as e:
+                            print("web proof save failed:", e, flush=True)
+                            send(ADMIN, "Couldn't attach that proof. Tap the button again and resend the photo.")
+                        continue
                     elif chat in ADMINS and msg.get("photo") and chat in proof_reply:
                         dest = proof_reply.pop(chat)
                         try:
@@ -1435,17 +1793,50 @@ def bot_loop():
                         if not o:
                             send(ADMIN, "No such web order.")
                         elif data.startswith("webr:"):
-                            o["status"] = "payout"
+                            o["status"] = "seen" if o.get("kind") in WEB_GIFT_KINDS else "payout"
                             _web_save()
-                            send(ADMIN, f"✅ Web order #{oid} marked USDT received. Pay ₹{o['inr']:,} to the customer, then tap 💸 Paid.")
+                            if o.get("kind") in WEB_GIFT_KINDS:
+                                send(ADMIN, f"✅ Website order #{oid} marked USDT received. Accept it to fulfil:", web_admin_buttons(oid))
+                            else:
+                                send(ADMIN, f"✅ Web order #{oid} marked USDT received. Pay ₹{o['inr']:,} to the customer, then tap 💸 Paid.")
                         elif data.startswith("webd:"):
-                            o["status"] = "done"
-                            _web_save()
-                            send(ADMIN, f"💸 Web order #{oid} marked PAID (₹{o['inr']:,}). Customer's page now shows done.")
+                            if o.get("kind") == "giftcard" and not o.get("code"):
+                                send(ADMIN, f"Order #{oid} is a gift card: the customer needs the code, not a payout. Tap 🔑 Send code.", web_admin_buttons(oid))
+                            else:
+                                o["status"] = "done"
+                                _web_save()
+                                send(ADMIN, f"💸 Web order #{oid} marked PAID (₹{o['inr']:,}). Customer's page now shows done.")
                         else:
                             o["status"] = "cancelled"
                             _web_save()
                             send(ADMIN, f"🚫 Web order #{oid} cancelled.")
+                    elif data.startswith("wga:") or data.startswith("wgr:") or data.startswith("wcode:") or data.startswith("wgd:") or data.startswith("wproof:"):
+                        if chat not in ADMINS:
+                            call("answerCallbackQuery", callback_query_id=cb["id"])
+                            continue
+                        action, oid = data.split(":", 1)
+                        o = web_orders.get(oid)
+                        if not o:
+                            send(ADMIN, "No such web order.")
+                        elif action == "wga":
+                            send(ADMIN, web_admin_accept(oid), web_admin_buttons(oid))
+                        elif action == "wgr":
+                            o["status"] = "rejected"
+                            _web_save()
+                            send(ADMIN, f"🚫 Website order #{oid} rejected (₹{o.get('inr', 0):,}). Its page now tells the customer it was rejected. Settle any USDT they already sent with a refund or a fresh order.")
+                        elif action == "wcode":
+                            if o.get("kind") != "giftcard":
+                                send(ADMIN, "That order isn't a gift card.")
+                            else:
+                                web_waiting_code[chat] = oid
+                                send(ADMIN, f"Paste the Amazon gift card code for website order #{oid} (₹{o.get('inr', 0):,}).\nType cancel to stop.")
+                        elif action == "wgd":
+                            o["status"] = "done"
+                            _web_save()
+                            send(ADMIN, f"✅ Website recharge order #{oid} marked done (₹{o.get('inr', 0):,} to {o.get('phone')}). The customer's page now shows done.")
+                        else:
+                            web_proof_reply[chat] = oid
+                            send(ADMIN, f"Send the payment screenshot photo for website order #{oid} now.")
                     elif data.startswith("apr:") or data.startswith("rej:"):
                         if chat not in ADMINS:
                             call("answerCallbackQuery", callback_query_id=cb["id"])

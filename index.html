@@ -2,8 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>P2P.X — Sell USDT for INR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>P2P.X — Sell USDT, gift cards, mobile recharge</title>
+<meta name="description" content="Sell USDT/USDC and get paid in INR to UPI or bank. Buy Amazon gift cards and do mobile recharge with USDT. 100 rupees per dollar on UPI, 99 on CDM deposit.">
+<meta name="theme-color" content="#0b0e11">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="P2P.X">
+<meta name="application-name" content="P2P.X">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }
   body { background:#0b0e11; color:#eaecef; min-height:100vh; display:flex; flex-direction:column; align-items:center; }
@@ -21,7 +32,9 @@
   .card p { color:#848e9c; font-size:13px; margin-bottom:16px; }
   button { background:#f0b90b; color:#0b0e11; border:none; border-radius:8px; padding:12px 18px; font-weight:700; font-size:15px; cursor:pointer; width:100%; }
   button:hover { filter:brightness(1.1); }
+  button:disabled { opacity:.5; cursor:default; }
   button.ghost { background:#2b3139; color:#eaecef; margin-top:8px; }
+  button.small { width:auto; padding:9px 14px; font-size:13px; }
   .steps { max-width:720px; padding:24px 16px 60px; }
   .steps h3 { text-align:center; margin-bottom:18px; }
   .steps ol { color:#848e9c; line-height:2; padding-left:20px; font-size:14px; }
@@ -29,20 +42,26 @@
   .socials { display:flex; gap:26px; justify-content:center; padding:6px 0 0; }
   .socials a { display:flex; align-items:center; justify-content:center; width:44px; height:44px; background:#161a1e; border:1px solid #2b3139; border-radius:12px; }
   .socials a:hover { border-color:#f0b90b; }
-  .modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.7); align-items:center; justify-content:center; z-index:10; }
+  .modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.7); align-items:center; justify-content:center; z-index:10; padding:16px; }
   .modal.open { display:flex; }
-  .box { background:#161a1e; border:1px solid #2b3139; border-radius:14px; padding:28px; width:92%; max-width:420px; }
+  .box { background:#161a1e; border:1px solid #2b3139; border-radius:14px; padding:28px; width:92%; max-width:420px; max-height:92vh; overflow-y:auto; }
   .box h3 { margin-bottom:14px; }
   .box label { font-size:13px; color:#848e9c; display:block; margin:12px 0 4px; }
-  .box input { width:100%; background:#0b0e11; border:1px solid #2b3139; border-radius:8px; color:#eaecef; padding:11px 12px; font-size:15px; }
-  .box input:focus { outline:none; border-color:#f0b90b; }
+  .box input, .box select { width:100%; background:#0b0e11; border:1px solid #2b3139; border-radius:8px; color:#eaecef; padding:11px 12px; font-size:15px; }
+  .box input:focus, .box select:focus { outline:none; border-color:#f0b90b; }
   .quote { background:#0b0e11; border-radius:8px; padding:10px 12px; margin-top:12px; color:#f0b90b; font-weight:700; display:none; }
   .err { color:#f87170; font-size:13px; margin-top:8px; display:none; }
   .wallet { background:#0b0e11; border-radius:8px; padding:10px 12px; margin-top:12px; font-family:monospace; font-size:12px; word-break:break-all; color:#7dd3fc; }
   .hide { display:none !important; }
-  .ok { text-align:center; padding:20px 0; }
-  .ok h3 { color:#22c55e; margin-bottom:8px; }
-  .statusbar { border-radius:10px; padding:14px; margin:14px 0; font-size:14px; text-align:center; }
+  .ok { text-align:center; padding:6px 0 0; }
+  .ok h3 { color:#eaecef; margin-bottom:8px; }
+  .statusbar { border-radius:10px; padding:14px; margin:14px 0; font-size:14px; text-align:center; background:#0b0e11; border:1px solid #2b3139; }
+  .codebox { background:#0b0e11; border:1px dashed #f0b90b; border-radius:10px; padding:14px; margin:14px 0; font-family:monospace; font-size:16px; word-break:break-all; color:#f0b90b; text-align:center; }
+  .proofimg { width:100%; border-radius:10px; border:1px solid #2b3139; margin-top:12px; }
+  .muted { color:#848e9c; font-size:13px; }
+  .row { display:flex; gap:8px; }
+  .row > button { flex:1; }
+  .pill { display:inline-block; font-size:11px; color:#0b0e11; background:#f0b90b; border-radius:20px; padding:3px 10px; font-weight:800; margin-bottom:8px; }
 </style>
 </head>
 <body>
@@ -50,14 +69,14 @@
 
 <section class="hero">
   <h1>Sell USDT for <em>INR</em></h1>
-  <p>Fast P2P exchanges. Paid to UPI or bank account.</p>
+  <p>Fast P2P exchanges. Paid to UPI or bank account. Gift cards and mobile recharge too.</p>
 </section>
 
 <section class="rates">
   <div class="card">
     <h2>💵 UPI payout</h2>
     <div class="rate">100 ₹/$</div>
-    <p>Minimum $0.1 · money to your UPI within minutes of confirmation</p>
+    <p>Minimum $0.10 · money to your UPI within minutes of confirmation</p>
     <button onclick="openFlow('upi')">Sell at 100rs/$</button>
   </div>
   <div class="card">
@@ -70,100 +89,184 @@
 
 <section class="rates">
   <div class="card">
-    <h2>🏪 Become merchant / 💰 Buy USDT</h2>
-    <p>Want to sell rupees and earn, or buy USDT? Our merchants are ready on Telegram.</p>
-    <button onclick="location.href='https://t.me/Official_p2pX'">Open Telegram</button>
+    <h2>🎁 Amazon gift card</h2>
+    <div class="rate">100 ₹/$</div>
+    <p>₹10 to ₹10,000. Pay with USDT, the code shows up on your order page here.</p>
+    <button onclick="openFlow('giftcard')">Buy a gift card</button>
   </div>
   <div class="card">
-    <h2>🎁 Refer &amp; earn</h2>
-    <p>₹10 bonus + 0.30% of every order from friends you refer, forever. Get your personal link in the bot.</p>
-    <button onclick="location.href='https://t.me/Official_P2pXbot?start=ref'">Get my link</button>
+    <h2>📱 Mobile recharge</h2>
+    <div class="rate">100 ₹/$</div>
+    <p>Jio, Vi or Airtel. ₹10 to ₹1,00,000. Pay with USDT, we do the recharge.</p>
+    <button onclick="openFlow('recharge')">Recharge a number</button>
+  </div>
+</section>
+
+<section class="rates">
+  <div class="card">
+    <h2>🏪 Become merchant / 💰 Buy USDT</h2>
+    <p>Want to sell rupees and earn, or buy USDT? Our merchants are ready on Telegram.</p>
+    <button onclick="location.href='https://t.me/P2p_dotX'">Open Telegram</button>
+  </div>
+  <div class="card">
+    <h2>🆘 Help &amp; support</h2>
+    <p>Stuck payment, wrong amount, refund or anything else? Message the team, we reply on Telegram.</p>
+    <button onclick="location.href='https://t.me/Official_p2pX'">Chat with support</button>
+    <button class="ghost" onclick="location.href='https://t.me/P2p_dotX/5'">Payment rules / FAQ</button>
   </div>
 </section>
 
 <section class="steps" id="help">
   <h3>❓ Help / FAQ</h3>
   <ol>
-    <li><b>What's the rate?</b> We buy USD at 100rs per $1 (UPI) or 99rs (CDM).</li>
-    <li><b>What's the minimum?</b> $0.1 via the bot (UPI), $100 for CDM. On this site, $5 minimum.</li>
+    <li><b>What's the rate?</b> We buy USD at 100rs per $1 (UPI, gift card, recharge) or 99rs (CDM).</li>
+    <li><b>What's the minimum?</b> $0.10 on UPI, $100 for CDM. Gift cards start at ₹10, recharge at ₹10.</li>
     <li><b>How do I sell?</b> Tap a Sell button, send USDT to the wallet shown, confirm, enter your UPI ID or bank details.</li>
+    <li><b>How does a gift card work?</b> Enter the rupee value, send the USDT, and once the team confirms it you get the Amazon code on your order page here.</li>
+    <li><b>How does recharge work?</b> Enter the amount, the 10-digit number, the network and your state, send the USDT, we recharge it.</li>
     <li><b>When do I get my rupees?</b> After we confirm your USDT on-chain, usually within minutes. CDM takes 30-60 minutes.</li>
+    <li><b>Can I cancel?</b> Yes, from the order page while the USDT payment hasn't been seen yet. After that the team has to settle it.</li>
+    <li><b>Need a screenshot of the payment?</b> Open your order and tap "Send me the payment screenshot".</li>
     <li><b>Is my money safe?</b> Our merchants are third parties and we have no relation with them, so we can't guarantee anything. Please do your own research.</li>
     <li><b>Account freeze risk?</b> For safety, always use a secondary account when doing P2P with us to protect your main account.</li>
-    <li><b>Stuck payment?</b> If it's been over 30 minutes, message support on Telegram with your transaction hash: @Official_p2pX</li>
+    <li><b>Stuck payment?</b> If it's been over 30 minutes, message support on Telegram with your transaction hash and order id: @Official_p2pX</li>
   </ol>
 </section>
 
 <section class="steps">
   <h3>How it works</h3>
   <ol>
-    <li>Enter the amount you want to sell</li>
+    <li>Pick what you want: rupees to UPI/bank, an Amazon gift card, or a mobile recharge</li>
     <li>Send USDT/USDC to our wallet (BEP20, ARB, POL or BASE)</li>
     <li>Confirm your payment</li>
-    <li>Get rupees to your UPI or bank account</li>
+    <li>Get rupees, the gift card code, or the recharge on your order page</li>
   </ol>
 </section>
 
 <div class="modal" id="modal">
   <div class="box">
+    <!-- sell: amount -->
     <div id="s1">
       <h3 id="flowTitle">Sell USDT</h3>
       <label>Amount in USD</label>
-      <input type="number" id="amount" step="0.01" min="0" placeholder="e.g. 50">
+      <input type="number" id="amount" step="0.01" min="0" placeholder="e.g. 50" inputmode="decimal">
       <div class="quote" id="quote"></div>
       <div class="err" id="err1"></div>
       <label style="margin-top:14px"></label>
       <button onclick="checkAmount()">Continue</button>
+      <button class="ghost" onclick="closeModal()">Close</button>
     </div>
+    <!-- sell: send crypto -->
     <div id="s2" class="hide">
       <h3>Send crypto</h3>
-      <p style="color:#848e9c;font-size:13px">Send <b id="usdAmt" style="color:#eaecef"></b> (USDT/USDC) to this wallet on <b style="color:#eaecef">BEP20, ARB, POL or BASE</b>:</p>
+      <p class="muted">Send <b id="usdAmt" style="color:#eaecef"></b> (USDT/USDC) to this wallet on <b style="color:#eaecef">BEP20, ARB, POL or BASE</b>:</p>
       <div class="wallet" id="wallet"></div>
+      <p class="muted" style="margin-top:10px" id="s2note">The order is watched automatically. Send the exact amount, then tap below.</p>
       <label style="margin-top:14px"></label>
-      <button onclick="confirmPay()">✅ I've sent the payment</button>
+      <button onclick="paySent()">✅ I've sent the payment</button>
       <button class="ghost" onclick="closeModal()">Cancel</button>
     </div>
+    <!-- sell: payout details -->
     <div id="s3" class="hide">
       <h3 id="payTitle">Get paid</h3>
       <div id="upiFields">
         <label>Your UPI ID</label>
-        <input type="text" id="upi" placeholder="name@okhdfc">
+        <input type="text" id="upi" placeholder="name@okhdfc" autocomplete="off">
         <button class="ghost" onclick="chooseQr()">📷 Or send a UPI QR photo instead</button>
       </div>
       <div id="bankFields" class="hide">
         <label>Bank account number</label>
-        <input type="text" id="acct" placeholder="9-18 digits">
+        <input type="text" id="acct" placeholder="9-18 digits" inputmode="numeric">
         <label>Phone number (linked to account)</label>
-        <input type="text" id="phone" placeholder="10 digits">
+        <input type="text" id="phone" placeholder="10 digits" inputmode="numeric">
       </div>
       <div class="err" id="err3"></div>
       <label style="margin-top:14px"></label>
-      <button onclick="submitOrder()">Submit order</button>
+      <button onclick="submitOrder()" id="s3btn">Submit order</button>
     </div>
+    <!-- sell: qr upload -->
     <div id="s3q" class="hide">
       <h3>📷 Send your UPI QR</h3>
-      <p style="color:#848e9c;font-size:13px">Upload a photo of your UPI QR (from any payment app). We'll read it automatically so the team can pay you with one tap.</p>
+      <p class="muted">Upload a photo of your UPI QR (from any payment app). We'll read it automatically so the team can pay you with one tap.</p>
       <input type="file" id="qrFile" accept="image/*" style="margin-top:12px;color:#848e9c">
       <div class="err" id="errQ"></div>
       <label style="margin-top:14px"></label>
-      <button onclick="uploadQr()">Upload QR</button>
+      <button onclick="uploadQr(event)">Upload QR</button>
     </div>
+    <!-- gift card: amount -->
+    <div id="gc1" class="hide">
+      <span class="pill">🎁 AMAZON GIFT CARD</span>
+      <h3>Gift card value</h3>
+      <label>Amount in rupees</label>
+      <input type="number" id="gcInr" step="1" min="10" max="10000" placeholder="e.g. 500" inputmode="numeric">
+      <label>Brand</label>
+      <select id="gcBrand">
+        <option value="amazon">Amazon</option>
+        <option value="flipkart" disabled>Flipkart (coming soon)</option>
+      </select>
+      <div class="quote" id="gcQuote"></div>
+      <div class="err" id="gcErr"></div>
+      <label style="margin-top:14px"></label>
+      <button onclick="gcContinue(event)" id="gcBtn">Continue</button>
+      <button class="ghost" onclick="closeModal()">Close</button>
+    </div>
+    <!-- recharge: details -->
+    <div id="re1" class="hide">
+      <span class="pill">📱 MOBILE RECHARGE</span>
+      <h3>Recharge details</h3>
+      <label>Amount in rupees</label>
+      <input type="number" id="reInr" step="1" min="10" placeholder="e.g. 199" inputmode="numeric">
+      <label>Mobile number</label>
+      <input type="text" id="rePhone" placeholder="10 digits" inputmode="numeric" autocomplete="off">
+      <label>Network</label>
+      <select id="reProvider">
+        <option value="jio">Jio</option>
+        <option value="vi">Vi</option>
+        <option value="airtel">Airtel</option>
+      </select>
+      <label>State (for the recharge record)</label>
+      <input type="text" id="reState" placeholder="e.g. Maharashtra" autocomplete="off">
+      <div class="quote" id="reQuote"></div>
+      <div class="err" id="reErr"></div>
+      <label style="margin-top:14px"></label>
+      <button onclick="reContinue(event)" id="reBtn">Continue</button>
+      <button class="ghost" onclick="closeModal()">Close</button>
+    </div>
+    <!-- order page -->
     <div id="s4" class="hide">
       <div class="ok">
         <h3>🧾 Order <span id="oid"></span></h3>
         <div class="statusbar" id="statusbar">⏳ Waiting for your USDT payment on-chain…</div>
-        <p style="color:#848e9c;font-size:13px">Keep this page open — it updates automatically. You can also check later by entering order id at the bottom of the site.</p>
+        <p class="muted" id="orderHint">Keep this page open, it updates automatically. Your order id + this device can open it again below.</p>
       </div>
+      <div id="codeWrap" class="hide">
+        <p class="muted" style="margin-top:6px">Your gift card code:</p>
+        <div class="codebox" id="codeBox"></div>
+        <button class="ghost" onclick="copyCode()">Copy code</button>
+      </div>
+      <div id="proofWrap" class="hide">
+        <p class="muted" style="margin-top:12px">Payment proof from the team:</p>
+        <img class="proofimg" id="proofImg" alt="Payment screenshot">
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="ghost small" style="width:100%;margin-top:0" onclick="requestProof(event)" id="proofBtn">📸 Payment screenshot</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="ghost small" style="width:100%;margin-top:0" onclick="cancelOrder(event)" id="cancelBtn">🚫 Cancel order</button>
+      </div>
+      <div class="err" id="err4"></div>
+      <label style="margin-top:14px"></label>
       <button onclick="closeModal()">Done</button>
+      <button class="ghost" onclick="location.href='https://t.me/Official_p2pX'">Need help? Message support</button>
     </div>
   </div>
 </div>
 
 <section class="steps" id="trackSec">
   <h3>Track an order</h3>
-  <p style="color:#848e9c;font-size:13px;text-align:center">Enter your order id:</p>
+  <p class="muted" style="text-align:center">Enter your order id:</p>
   <div style="display:flex;gap:8px;max-width:300px;margin:10px auto 0">
-    <input type="text" id="trackId" placeholder="e.g. 123456" style="flex:1;background:#0b0e11;border:1px solid #2b3139;border-radius:8px;color:#eaecef;padding:11px 12px;font-size:15px">
+    <input type="text" id="trackId" placeholder="e.g. 123456" inputmode="numeric" style="flex:1;background:#0b0e11;border:1px solid #2b3139;border-radius:8px;color:#eaecef;padding:11px 12px;font-size:15px">
     <button style="width:auto" onclick="track()">Check</button>
   </div>
   <div class="statusbar" id="trackBar" style="display:none;max-width:420px;margin:14px auto 0"></div>
@@ -173,7 +276,7 @@
   <a href="https://x.com/P2pdotX" target="_blank" rel="noopener" aria-label="X">
     <svg width="22" height="22" viewBox="0 0 24 24" fill="#eaecef"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
   </a>
-  <a href="https://t.me/P2p_dot" target="_blank" rel="noopener" aria-label="Telegram">
+  <a href="https://t.me/P2p_dotX" target="_blank" rel="noopener" aria-label="Telegram">
     <svg width="22" height="22" viewBox="0 0 24 24" fill="#eaecef"><path d="M9.04 15.85l-.38 5.32c.54 0 .78-.23 1.06-.5l2.55-2.44 5.28 3.87c.97.53 1.65.25 1.91-.9L22.9 3.9c.31-1.42-.51-1.98-1.45-1.63L2.9 9.63c-1.39.54-1.37 1.31-.24 1.66l4.78 1.49L18.2 5.99c.52-.34 1-.15.61.19z"/></svg>
   </a>
   <a href="https://t.me/Official_p2pX" target="_blank" rel="noopener" aria-label="Customer support">
@@ -183,18 +286,28 @@
 <footer>P2P.X · rates subject to change · trade safely, use a secondary account</footer>
 
 <script>
-const RATE = { upi: 100, cdm: 99 };
+const RATE = { upi: 100, cdm: 99, giftcard: 100, recharge: 100 };
 const MIN = { upi: 0.1, cdm: 100 };
 const WALLET = "0xD606DC557199390D8B0c15937e136ea15D4C5FBb";
+const MAXCARD = 10000, MAXRECHARGE = 100000;
 const STATUS = {
   awaiting: "⏳ Waiting for your USDT payment on-chain…",
+  awaiting_qr: "⏳ Upload your UPI QR photo…",
+  seen: "🔎 Payment seen, the team is checking it…",
   verifying: "🔎 Payment seen, verifying…",
+  accepted: "✅ Accepted! The team is fulfilling your order…",
+  delivered: "🎉 Delivered! Your gift card code is below.",
   payout: "💸 USDT confirmed! Team is sending your rupees…",
-  done: "🎉 Done! Your rupees have been sent. Thanks for trading with P2P.X!",
+  done: "🎉 Done! Your order is complete. Thanks for trading with P2P.X!",
   cancelled: "❌ This order was cancelled. Contact support if this is a mistake.",
-  awaiting_qr: "⏳ Upload your UPI QR photo…"
+  rejected: "❌ The team couldn't fulfil this order. Message support and you'll be refunded."
 };
-let flow = null, amt = 0, myOrder = null, pollTimer = null, qrMode = false, lastPayload = null;
+let flow = null, amt = 0, myOrder = null, myTok = null, pollTimer = null, qrMode = false, lastPayload = null;
+
+// order tokens are kept on this device so the order page can be reopened
+function tokMap() { try { return JSON.parse(localStorage.getItem('p2px_tok') || '{}'); } catch (e) { return {}; } }
+function saveTok(id, tok) { const m = tokMap(); m[id] = tok; try { localStorage.setItem('p2px_tok', JSON.stringify(m)); } catch (e) {} }
+function getTok(id) { return tokMap()[id] || null; }
 
 // wake the server as soon as the page opens so later steps are instant
 fetch('/api/ping').catch(() => {});
@@ -202,15 +315,30 @@ fetch('/api/ping').catch(() => {});
 function openFlow(f) {
   flow = f;
   amt = 0;
-  document.getElementById('flowTitle').textContent = f === 'upi' ? 'Sell at 100rs/$ (UPI)' : 'Sell at 99rs/$ (CDM)';
-  document.getElementById('upiFields').classList.toggle('hide', f !== 'upi');
-  document.getElementById('bankFields').classList.toggle('hide', f !== 'cdm');
-  show('s1');
+  myOrder = null; myTok = null; qrMode = false;
+  document.getElementById('gcQuote').style.display = 'none';
+  document.getElementById('reQuote').style.display = 'none';
+  document.getElementById('err1').style.display = 'none';
+  document.getElementById('gcErr').style.display = 'none';
+  document.getElementById('reErr').style.display = 'none';
+  document.getElementById('s3q').classList.add('hide');
+  if (f === 'upi' || f === 'cdm') {
+    document.getElementById('flowTitle').textContent = f === 'upi' ? 'Sell at 100rs/$ (UPI)' : 'Sell at 99rs/$ (CDM)';
+    document.getElementById('upiFields').classList.toggle('hide', f !== 'upi');
+    document.getElementById('bankFields').classList.toggle('hide', f !== 'cdm');
+    document.getElementById('payTitle').textContent = f === 'upi' ? 'Get paid on UPI' : 'Get paid by CDM';
+    show('s1');
+  } else if (f === 'giftcard') {
+    show('gc1');
+  } else {
+    show('re1');
+  }
   document.getElementById('modal').classList.add('open');
 }
 function closeModal() { document.getElementById('modal').classList.remove('open'); }
-function show(id) { ['s1','s2','s3','s3q','s4'].forEach(s => document.getElementById(s).classList.toggle('hide', s !== id)); }
+function show(id) { ['s1','s2','s3','s3q','s4','gc1','re1'].forEach(s => document.getElementById(s).classList.toggle('hide', s !== id)); }
 function barText(st) { return STATUS[st] || st; }
+function rupees(n) { return "₹" + Number(n || 0).toLocaleString('en-IN'); }
 
 function checkAmount() {
   const e = document.getElementById('err1');
@@ -218,45 +346,65 @@ function checkAmount() {
   const v = parseFloat(document.getElementById('amount').value);
   if (isNaN(v) || v <= 0) { e.textContent = "Enter a valid amount in USD"; e.style.display = 'block'; return; }
   if (v < MIN[flow]) {
-    e.textContent = flow === 'cdm' ? "Minimum for CDM is $100" : "Minimum is $5";
+    e.textContent = flow === 'cdm' ? "Minimum for CDM is $100" : "Minimum on UPI is $0.10";
     e.style.display = 'block'; return;
   }
   amt = v;
-  document.getElementById('quote').textContent = "You get: ₹" + Math.round(v * RATE[flow]).toLocaleString('en-IN');
+  document.getElementById('quote').textContent = "You get: " + rupees(v * RATE[flow]);
   document.getElementById('quote').style.display = 'block';
   document.getElementById('usdAmt').textContent = "$" + v;
   document.getElementById('wallet').textContent = WALLET;
+  document.getElementById('s2note').textContent = "Order is watched automatically. Send the exact amount, then tap below.";
   setTimeout(() => show('s2'), 600);
 }
-function confirmPay() { qrMode = false; show('s3'); }
+function paySent() {
+  // gift card / recharge already have an order by the time the wallet is shown,
+  // so the same button goes straight to the order page for them
+  if (document.getElementById('s2').dataset.step === 'pay' && myOrder) {
+    document.getElementById('s2').dataset.step = '';
+    renderOrder({ status: 'awaiting', cancellable: true });
+    show('s4');
+    startPoll();
+    refreshOrder();
+    return;
+  }
+  qrMode = false;
+  show('s3');
+}
 function chooseQr() { qrMode = true; show('s3q'); }
+
 function createOrder(cb) {
-  lastPayload = { mode: flow, amount: amt, qr: (flow === 'upi'), ref: new URLSearchParams(location.search).get('ref') || '' };
+  lastPayload = { mode: flow, amount: amt, qr: (flow === 'upi') };
   fetch('/api/order', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(lastPayload) })
     .then(r => r.json()).then(res => {
-      if (res.ok && res.id) { myOrder = res.id; document.getElementById('oid').textContent = "#" + res.id; cb(); }
-      else showErr("Could not start the order, try again");
+      if (res.ok && res.id) {
+        myOrder = String(res.id); myTok = res.tok || null;
+        if (myTok) saveTok(myOrder, myTok);
+        document.getElementById('oid').textContent = "#" + res.id;
+        cb();
+      } else showErr("Could not start the order, try again");
     }).catch(() => showErr("Network error, try again"));
 }
 function showErr(t) { const e = document.getElementById('errQ'); e.textContent = t; e.style.display = 'block'; }
 function setBusy(btn, busy, label) {
-  if (busy) { btn.dataset.old = btn.textContent; btn.textContent = label; btn.disabled = true; btn.style.opacity = .6; }
-  else { btn.textContent = btn.dataset.old || btn.textContent; btn.disabled = false; btn.style.opacity = 1; }
+  if (!btn) return;
+  if (busy) { btn.dataset.old = btn.textContent; btn.textContent = label; btn.disabled = true; }
+  else { btn.textContent = btn.dataset.old || btn.textContent; btn.disabled = false; }
 }
-function uploadQr() {
+function uploadQr(ev) {
   const e = document.getElementById('errQ');
   e.style.display = 'none';
-  const btn = event.target;
+  const btn = (ev && ev.target) || document.getElementById('s3q');
   const f = document.getElementById('qrFile').files[0];
   if (!f) { e.textContent = "Choose a QR photo first"; e.style.display = 'block'; return; }
-  if (f.size > 4_500_000) { e.textContent = "Photo too big, take a normal screenshot of the QR"; e.style.display = 'block'; return; }
+  if (f.size > 4500000) { e.textContent = "Photo too big, take a normal screenshot of the QR"; e.style.display = 'block'; return; }
   const reader = new FileReader();
   setBusy(btn, true, "⏳ Uploading, one sec…");
   reader.onload = () => {
     const doUpload = () => {
       fetch('/api/qr', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: myOrder, img: reader.result.split(',')[1], order: lastPayload }) })
         .then(r => r.json()).then(res => {
-          if (res.ok) { show('s4'); startPoll(); }
+          if (res.ok) { if (res.tok) { myTok = res.tok; saveTok(myOrder, res.tok); } show('s4'); startPoll(); refreshOrder(); }
           else { showErr(res.err || "Could not read the QR, try again or type your UPI ID"); }
           setBusy(btn, false);
         }).catch(() => { showErr("Network error, try again"); setBusy(btn, false); });
@@ -280,45 +428,192 @@ function submitOrder() {
     if (!/^\d{10}$/.test(phone)) { e.textContent = "Enter a valid 10-digit phone number"; e.style.display = 'block'; return; }
     payload = { mode: 'cdm', amount: amt, account: acct, phone: phone };
   }
-  payload.ref = new URLSearchParams(location.search).get('ref') || '';
   payload.qr = qrMode;
   lastPayload = payload;
+  const btn = document.getElementById('s3btn');
+  setBusy(btn, true, "⏳ Placing order…");
   fetch('/api/order', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) })
     .then(r => r.json()).then(res => {
+      setBusy(btn, false);
       if (res.ok && res.id) {
-        myOrder = res.id;
+        myOrder = String(res.id); myTok = res.tok || null;
+        if (myTok) saveTok(myOrder, myTok);
+        document.getElementById('oid').textContent = "#" + res.id;
         if (qrMode && flow === 'upi') {
-          document.getElementById('oid').textContent = "#" + res.id;
           document.getElementById('statusbar').textContent = "⏳ Upload your UPI QR photo…";
           show('s3q');
           return;
         }
-        document.getElementById('oid').textContent = "#" + res.id;
-        document.getElementById('statusbar').textContent = barText(res.status || 'awaiting');
+        renderOrder({ status: res.status || 'awaiting', cancellable: true });
         show('s4');
         startPoll();
       } else { e.textContent = "Something went wrong, please try again"; e.style.display = 'block'; }
     })
-    .catch(() => { e.textContent = "Network error, please try again"; e.style.display = 'block'; });
+    .catch(() => { setBusy(btn, false); e.textContent = "Network error, please try again"; e.style.display = 'block'; });
 }
+
+// ---- gift card ----
+function gcContinue(ev) {
+  const e = document.getElementById('gcErr');
+  const btn = ev ? ev.target : document.getElementById('gcBtn');
+  e.style.display = 'none';
+  const inr = parseInt(document.getElementById('gcInr').value, 10);
+  if (isNaN(inr) || inr < 10) { e.textContent = "Minimum gift card is ₹10"; e.style.display = 'block'; return; }
+  if (inr > MAXCARD) { e.textContent = "Maximum is ₹10,000 for one card"; e.style.display = 'block'; return; }
+  document.getElementById('gcQuote').textContent = "You pay: $" + (inr / RATE.giftcard).toFixed(2) + " USDT";
+  document.getElementById('gcQuote').style.display = 'block';
+  setBusy(btn, true, "⏳ Creating order…");
+  fetch('/api/giftcard', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ inr: inr, brand: document.getElementById('gcBrand').value }) })
+    .then(r => r.json()).then(res => {
+      setBusy(btn, false);
+      if (!res.ok) { e.textContent = res.err || "Could not create the order"; e.style.display = 'block'; return; }
+      flow = 'giftcard';
+      myOrder = String(res.id); myTok = res.tok || null;
+      if (myTok) saveTok(myOrder, myTok);
+      document.getElementById('oid').textContent = "#" + res.id;
+      document.getElementById('usdAmt').textContent = "$" + Number(res.usdt).toFixed(2);
+      document.getElementById('wallet').textContent = WALLET;
+      document.getElementById('s2note').textContent = "Send exactly this USDT. As soon as the team confirms it they buy your ₹" + inr.toLocaleString('en-IN') + " Amazon card and the code appears on this order page.";
+      show('s2');
+      document.getElementById('s2').dataset.step = 'pay';
+    }).catch(() => { setBusy(btn, false); e.textContent = "Network error, try again"; e.style.display = 'block'; });
+}
+
+// ---- recharge ----
+function reContinue(ev) {
+  const e = document.getElementById('reErr');
+  const btn = ev ? ev.target : document.getElementById('reBtn');
+  e.style.display = 'none';
+  const inr = parseInt(document.getElementById('reInr').value, 10);
+  const phone = document.getElementById('rePhone').value.replace(/\D/g, '');
+  const state = document.getElementById('reState').value.trim();
+  if (isNaN(inr) || inr < 10) { e.textContent = "Minimum recharge is ₹10"; e.style.display = 'block'; return; }
+  if (inr > MAXRECHARGE) { e.textContent = "Maximum is ₹1,00,000 for one recharge"; e.style.display = 'block'; return; }
+  if (!/^(91)?[6-9]\d{9}$/.test(phone)) { e.textContent = "Enter a valid 10-digit mobile number"; e.style.display = 'block'; return; }
+  if (state.length < 2) { e.textContent = "Enter your state name, like Maharashtra"; e.style.display = 'block'; return; }
+  document.getElementById('reQuote').textContent = "You pay: $" + (inr / RATE.recharge).toFixed(2) + " USDT";
+  document.getElementById('reQuote').style.display = 'block';
+  setBusy(btn, true, "⏳ Creating order…");
+  fetch('/api/recharge', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ inr: inr, phone: phone, provider: document.getElementById('reProvider').value, state: state }) })
+    .then(r => r.json()).then(res => {
+      setBusy(btn, false);
+      if (!res.ok) { e.textContent = res.err || "Could not create the order"; e.style.display = 'block'; return; }
+      flow = 'recharge';
+      myOrder = String(res.id); myTok = res.tok || null;
+      if (myTok) saveTok(myOrder, myTok);
+      document.getElementById('oid').textContent = "#" + res.id;
+      document.getElementById('usdAmt').textContent = "$" + Number(res.usdt).toFixed(2);
+      document.getElementById('wallet').textContent = WALLET;
+      document.getElementById('s2note').textContent = "Send exactly this USDT. The team recharges " + res.phone + " (" + res.provider + ") for ₹" + Number(res.inr).toLocaleString('en-IN') + " once it's confirmed.";
+      show('s2');
+      document.getElementById('s2').dataset.step = 'pay';
+    }).catch(() => { setBusy(btn, false); e.textContent = "Network error, try again"; e.style.display = 'block'; });
+}
+
+// ---- order page ----
 function startPoll() {
   if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(poll, 15000);
+  pollTimer = setInterval(refreshOrder, 15000);
 }
-function poll() {
+function refreshOrder() {
   if (!myOrder) return;
-  fetch('/api/status?id=' + myOrder).then(r => r.json()).then(res => {
-    if (res.ok) document.getElementById('statusbar').textContent = barText(res.status);
+  const q = '/api/status?id=' + encodeURIComponent(myOrder) + (myTok ? '&tok=' + encodeURIComponent(myTok) : '');
+  fetch(q).then(r => r.json()).then(res => {
+    if (!res.ok) return;
+    renderOrder(res);
+    if (res.status === 'done' || res.status === 'cancelled' || res.status === 'rejected') {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    }
   }).catch(() => {});
+}
+function renderOrder(res) {
+  document.getElementById('statusbar').textContent = barText(res.status);
+  const cancelBtn = document.getElementById('cancelBtn');
+  const canCancel = res.cancellable === true;
+  cancelBtn.classList.toggle('hide', !canCancel);
+  // gift card code
+  const wrap = document.getElementById('codeWrap');
+  if (res.code) {
+    document.getElementById('codeBox').textContent = res.code;
+    wrap.classList.remove('hide');
+  } else {
+    wrap.classList.add('hide');
+  }
+  if (res.kind === 'giftcard') {
+    document.getElementById('orderHint').textContent = "Our team buys your Amazon card after confirming the USDT. The code shows up right here, on this page.";
+  }
+  // proof
+  if (res.proof === 'ready' && myTok) {
+    document.getElementById('proofWrap').classList.remove('hide');
+    document.getElementById('proofImg').src = '/api/proof?id=' + encodeURIComponent(myOrder) + '&tok=' + encodeURIComponent(myTok);
+  } else {
+    document.getElementById('proofWrap').classList.add('hide');
+  }
+  const pb = document.getElementById('proofBtn');
+  pb.classList.toggle('hide', res.status === 'cancelled' || res.status === 'rejected');
+}
+function copyCode() {
+  const t = document.getElementById('codeBox').textContent;
+  if (!t) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(t).catch(() => {});
+  else { const r = document.createRange(); r.selectNode(document.getElementById('codeBox')); }
+  document.getElementById('err4').style.display = 'none';
+}
+function requestProof(ev) {
+  const e = document.getElementById('err4');
+  e.style.display = 'none';
+  if (!myOrder) return;
+  if (!myTok) { e.textContent = "Open this order on the device that placed it to request proof."; e.style.display = 'block'; return; }
+  const btn = ev ? ev.target : document.getElementById('proofBtn');
+  setBusy(btn, true, "⏳ Asking the team…");
+  fetch('/api/proof', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: myOrder, tok: myTok }) })
+    .then(r => r.json()).then(res => {
+      setBusy(btn, false);
+      if (!res.ok) { e.textContent = res.err || "Could not send the request"; e.style.display = 'block'; return; }
+      if (res.proof === 'ready') { refreshOrder(); }
+      else { e.style.color = '#22c55e'; e.textContent = "Asked the team for the payment screenshot. It shows up here when they send it."; e.style.display = 'block'; }
+    }).catch(() => { setBusy(btn, false); e.textContent = "Network error, try again"; e.style.display = 'block'; });
+}
+function cancelOrder(ev) {
+  const e = document.getElementById('err4');
+  e.style.display = 'none';
+  if (!myOrder) return;
+  if (!myTok) { e.textContent = "Open this order on the device that placed it to cancel."; e.style.display = 'block'; return; }
+  if (!confirm("Cancel order #" + myOrder + "? Do this only if you have not sent the USDT.")) return;
+  const btn = ev ? ev.target : document.getElementById('cancelBtn');
+  setBusy(btn, true, "⏳ Cancelling…");
+  fetch('/api/cancel', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ id: myOrder, tok: myTok }) })
+    .then(r => r.json()).then(res => {
+      setBusy(btn, false);
+      if (!res.ok) { e.textContent = res.err || "Could not cancel."; e.style.display = 'block'; return; }
+      document.getElementById('statusbar').textContent = barText('cancelled');
+      document.getElementById('cancelBtn').classList.add('hide');
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    }).catch(() => { setBusy(btn, false); e.textContent = "Network error, try again"; e.style.display = 'block'; });
 }
 function track() {
   const id = document.getElementById('trackId').value.trim();
   const bar = document.getElementById('trackBar');
   if (!id) return;
-  fetch('/api/status?id=' + encodeURIComponent(id)).then(r => r.json()).then(res => {
+  const tok = getTok(id);
+  const q = '/api/status?id=' + encodeURIComponent(id) + (tok ? '&tok=' + encodeURIComponent(tok) : '');
+  fetch(q).then(r => r.json()).then(res => {
     bar.style.display = 'block';
-    bar.textContent = res.ok ? ("Order #" + id + ": " + barText(res.status)) : "Order not found. Check the id.";
+    if (!res.ok) { bar.textContent = "Order not found. Check the id."; return; }
+    let t = "Order #" + id + ": " + barText(res.status);
+    if (tok && res.code) t += "\n\nCode: " + res.code;
+    if (tok && res.status !== 'cancelled' && res.status !== 'rejected') {
+      myOrder = String(id); myTok = tok;
+    }
+    bar.textContent = t;
   }).catch(() => { bar.style.display = 'block'; bar.textContent = "Network error, try again"; });
+}
+
+// installable app: register the service worker (static shell only, never touches /api)
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  });
 }
 </script>
 </body>
