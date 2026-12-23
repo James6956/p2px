@@ -14,7 +14,26 @@ PWA_FILES = {
 }
 
 TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-ADMINS = [1817225234, 5538515530, 2025705698, 2105831616]
+# ===== WHO CAN SEE ORDERS AND ACCEPT THEM (the team) =====
+# Telegram NUMERIC user ids only (digits, like 1817225234). @usernames DO NOT work.
+# The first id is the owner, who stays the main recipient.
+ADMINS = [1817225234, 5538515530, 2025705698, 2105831616, 6124265893]
+# More team members can be added from the hosting dashboard instead of editing this
+# file: set P2PX_EXTRA_ADMINS to their numeric ids separated by commas, for example
+#   P2PX_EXTRA_ADMINS = 987654321
+# or two people: P2PX_EXTRA_ADMINS = 987654321,1234567890
+# Ids already in the list above are ignored, so it is safe to repeat one.
+_P2PX_EXTRA_ADMINS = (os.environ.get("P2PX_EXTRA_ADMINS") or "").strip()
+if _P2PX_EXTRA_ADMINS:
+    for _p2px_part in _P2PX_EXTRA_ADMINS.replace(";", ",").replace(" ", ",").split(","):
+        _p2px_part = _p2px_part.strip()
+        if not _p2px_part.lstrip("-").isdigit():
+            if _p2px_part:
+                print("P2PX_EXTRA_ADMINS: skipping non-numeric entry", flush=True)
+            continue
+        _p2px_id = int(_p2px_part)
+        if _p2px_id not in ADMINS:
+            ADMINS.append(_p2px_id)
 ADMIN = ADMINS[0]
 SITE_RATE = {"upi": 100, "cdm": 99}
 
@@ -299,7 +318,7 @@ class H(BaseHTTPRequestHandler):
 import json, time, urllib.request, os
 
 TOKEN=os.environ.get("BOT_TOKEN","").strip()
-ADMIN = 1817225234
+ADMIN = ADMINS[0]   # owner = first id in ADMINS; keep the single source of truth above
 WALLET = "0xD606DC557199390D8B0c15937e136ea15D4C5FBb"
 API = f"https://api.telegram.org/bot{TOKEN}"
 MIN_USD = 0.1
