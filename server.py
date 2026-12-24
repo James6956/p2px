@@ -164,7 +164,7 @@ class H(BaseHTTPRequestHandler):
                 o = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 mode = o.get("mode")
                 amt = float(o.get("amount", 0))
-                min_usd = 100 if mode == "cdm" else 0.1
+                min_usd = MIN_CDM_USD if mode == "cdm" else MIN_USD
                 if mode not in SITE_RATE or amt < min_usd:
                     raise ValueError("bad order")
                 inr = int(round(amt * SITE_RATE[mode]))
@@ -204,7 +204,7 @@ class H(BaseHTTPRequestHandler):
                     d = o["order"]
                     mode = d.get("mode")
                     amt = float(d.get("amount", 0))
-                    if mode not in SITE_RATE or amt < (100 if mode == "cdm" else 0.1):
+                    if mode not in SITE_RATE or amt < (MIN_CDM_USD if mode == "cdm" else MIN_USD):
                         raise ValueError("bad order rebuild")
                     inr = int(round(amt * SITE_RATE[mode]))
                     order = {"amt": amt, "inr": inr, "mode": mode, "kind": mode,
@@ -322,6 +322,10 @@ ADMIN = ADMINS[0]   # owner = first id in ADMINS; keep the single source of trut
 WALLET = "0xD606DC557199390D8B0c15937e136ea15D4C5FBb"
 API = f"https://api.telegram.org/bot{TOKEN}"
 MIN_USD = 0.1
+# CDM payout floor is set in rupees (₹3,000) and converted to the USD amount the
+# customer types using the published CDM rate, so the two never drift apart.
+MIN_CDM_INR = 3000
+MIN_CDM_USD = round(MIN_CDM_INR / SITE_RATE["cdm"], 2)
 
 # ===== MOBILE RECHARGE SETTINGS =====
 # Rupees of mobile recharge the customer gets for every 1 USDT they pay.
@@ -1637,10 +1641,10 @@ def bot_loop():
                             send(chat, "That's not a number. Enter an amount in USD, like 10")
                             continue
                         rate = chat_rate.get(chat, 100)
-                        min_usd = 100 if rate == 99 else MIN_USD
+                        min_usd = MIN_CDM_USD if rate == 99 else MIN_USD
                         if amt < min_usd:
                             if rate == 99:
-                                send(chat, "Minimum for CDM is $100. Enter a bigger amount:")
+                                send(chat, f"Minimum for CDM is ${MIN_CDM_USD:g} (₹{MIN_CDM_INR:,}). Enter a bigger amount:")
                             else:
                                 send(chat, f"Minimum is ${MIN_USD:g}. Enter a bigger amount:")
                             continue
@@ -1720,7 +1724,7 @@ def bot_loop():
                         track_main_menu_message(chat, cb["message"].get("message_id"))
                         waiting_amount.add(chat)
                         chat_rate[chat] = 99
-                        send(chat, "🏦 CDM deposit! You'll get 99rs per $1.\n\nNote: only SBI accounts available.\n\nHow much USD do you want to sell? (minimum $100)")
+                        send(chat, f"🏦 CDM deposit! You'll get 99rs per $1.\n\nNote: only SBI accounts available.\n\nHow much USD do you want to sell? (minimum ${MIN_CDM_USD:g} ≈ ₹{MIN_CDM_INR:,})")
                     elif data == "confirm":
                         amt = user_pending.pop(chat, None)
                         if amt:
