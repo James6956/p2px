@@ -37,6 +37,52 @@ if _P2PX_EXTRA_ADMINS:
 ADMIN = ADMINS[0]
 SITE_RATE = {"upi": 100, "cdm": 99}
 
+# ===== ADMIN SWITCH: turn customer-facing ordering off and on =====
+# One shared dict the bot loop and the HTTP side can read. It is deliberately
+# in memory only: after any deploy or restart the bot comes back ON, exactly as
+# it behaved before this switch existed. /bot_off is a temporary brake, not a
+# permanent setting. Only ids in ADMINS can change it (see bot_switch_command).
+BOT_SWITCH = {"paused": False, "since": 0, "by": None}
+# Things a paused customer may still tap: help and info only, never an order.
+BOT_PAUSED_INFO_CALLBACKS = ("help", "faq", "noreceive", "merchant", "ref",
+                             "mersleep")
+BOT_PAUSED_NOTICE_GAP = 60   # seconds between two pause notices to one customer
+
+# While paused, a customer who taps Sell gets a button with exactly this label
+# instead of a dead end. The label is the shop's own words, so keep it exact.
+BOT_SLEEP_LABEL = "Merchant sleeping \U0001F634"   # Merchant sleeping 😴
+BOT_SLEEP_CALLBACK = "mersleep"
+# Buttons that would start or continue an order. Tapping one while paused gets
+# the sleep label as the toast, so the tap never feels ignored.
+BOT_ORDER_START_CALLBACKS = ("sell", "sellcdm", "recharge", "giftcard")
+
+# ===== /bot_on announcement: tell every customer merchants are active again =====
+# Telegram allows roughly 30 messages a second overall and about one per second
+# to a single chat, so the list goes out in small paced batches instead of one
+# burst. A blocked or deleted chat is counted and skipped: one dead recipient
+# never stops the rest of the run.
+BOT_ON_BATCH = 20            # chats per batch
+BOT_ON_BATCH_GAP = 1.0       # seconds between batches (~20 messages/second)
+BOT_ON_MAX_RETRY_WAIT = 30   # cap on Telegram's own retry_after for a 429
+BOT_ON_TEXT = ("\u2600\ufe0f Merchants are active again!\n\n"
+               "Ordering is open on P2P.X.\n\n"
+               "\U0001F4B5 Sell at 100rs/$ (UPI)\n"
+               "\U0001F3E6 Sell at 99rs/$ (CDM)\n"
+               "\U0001F4F1 Mobile recharge and \U0001F381 gift cards work too.\n\n"
+               "Tap a button below to start, or send /start for the full menu.")
+BOT_ON_KEYBOARD = [
+    [{"text": "\U0001F4B5 Sell at 100rs/$ (UPI)", "callback_data": "sell"},
+     {"text": "\U0001F3E6 Sell at 99rs/$ (CDM)", "callback_data": "sellcdm"}],
+    [{"text": "\u2753 Help", "callback_data": "help"}],
+]
+# Telegram wording that means "this chat will never take another message".
+BOT_ON_DEAD_CHAT_WORDS = ("blocked", "chat not found", "deactivated",
+                          "user not found", "kicked", "peer_id_invalid",
+                          "have no rights", "not enough rights",
+                          "chat_write_forbidden", "user_is_bot")
+BOT_ON_STATE = {"running": False, "started": 0, "total": 0,
+                "sent": 0, "skipped": 0, "failed": 0}
+
 def upi_pay_link(upi, inr):
     from urllib.parse import quote
     return f"upi://pay?pa={quote(upi)}&am={inr}&cu=INR"
@@ -1276,6 +1322,277 @@ WELCOME = ("Welcome to the P2P exchange!\n\n"
            "• Help")
 
 
+# ===== customer-facing order pause: helpers for the admin switch =====
+bot_pause_noticed = {}
+
+
+def bot_paused():
+    """True while an admin has paused customer-facing ordering."""
+    return bool(BOT_SWITCH.get("paused"))
+
+
+def bot_set_paused(paused, actor=None):
+    """Flip the switch and remember when/who. Default and post-restart: ON."""
+    paused = bool(paused)
+    BOT_SWITCH["paused"] = paused
+    BOT_SWITCH["since"] = int(time.time()) if paused else 0
+    BOT_SWITCH["by"] = actor if paused else None
+    return paused
+
+
+def bot_pause_notice():
+    """The one message a paused customer sees instead of an order screen."""
+    return (f"{BOT_SLEEP_LABEL}\n\n"
+            "Ordering is paused for a short while, so new orders are on hold. "
+            "Nothing is lost, please try again in a little while.\n\n"
+            "Need something urgent? Message the team: https://t.me/P2p_dotX/5")
+
+
+def bot_paused_keyboard():
+    """Buttons a paused customer still gets: the sleep button, help and earn."""
+    return [[{"text": BOT_SLEEP_LABEL, "callback_data": BOT_SLEEP_CALLBACK}],
+            [{"text": "❓ Help", "callback_data": "help"},
+             {"text": "🎁 Refer and earn ₹20 + 0.30%", "callback_data": "ref"}]]
+
+
+def send_paused_notice(chat_id):
+    """Tell one customer we are paused, at most once per BOT_PAUSED_NOTICE_GAP."""
+    now = int(time.time())
+    if now - bot_pause_noticed.get(chat_id, 0) < BOT_PAUSED_NOTICE_GAP:
+        return False
+    bot_pause_noticed[chat_id] = now
+    try:
+        # A customer mid-order keeps their order buttons; everyone else gets the
+        # Merchant sleeping button so a Sell tap always leads somewhere.
+        kb = None if order_flow_active(chat_id) else bot_paused_keyboard()
+        send(chat_id, bot_pause_notice(), kb)
+    except Exception as e:
+        print("pause notice failed:", e, flush=True)
+    return True
+
+
+def send_sleep_reply(chat_id):
+    """Answer a tap on the Merchant sleeping button. Never starts an order."""
+    try:
+        kb = None if order_flow_active(chat_id) else bot_paused_keyboard()
+        if bot_paused():
+            send(chat_id, f"\U0001F634 {BOT_SLEEP_LABEL}\n\n"
+                          "Our merchant is asleep right now, so new orders wait until they "
+                          "wake up. Nothing is lost. Message the team if it's urgent: "
+                          "https://t.me/P2p_dotX/5", kb)
+        else:
+            send(chat_id, "☀️ Merchant is awake now! Tap 💵 Sell to start a trade.",
+                 main_menu_keyboard(chat_id))
+    except Exception as e:
+        print("sleep reply failed:", e, flush=True)
+
+
+
+# ===== /bot_on announcement: reach every customer the bot knows about =====
+
+def _as_customer_chat_id(value):
+    """A positive numeric Telegram id, or None. Groups and channels are negative."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return_chat = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return return_chat if return_chat > 0 else None
+
+
+def known_customer_chats():
+    """Every private customer chat the bot has on record, deduped and sorted.
+
+    There is no separate users table, so this is built from what the bot
+    already keeps: the persisted seen_users set (written on every /start), the
+    referral graph and its balances, and every order/flow dict keyed by chat.
+    Admins are dropped so the team is not notified as if it were a customer,
+    and the result is deduped so nobody gets the notice twice.
+
+    Coverage limit: a website-only buyer never opened the bot, so no chat id
+    exists for them anywhere and they cannot be reached from Telegram.
+    """
+    pool = []
+    for name in ("seen_users", "referrals", "ref_bal", "ref_withdraw",
+                 "order_ids", "watch_payments", "verified_payments",
+                 "active_orders", "user_pending", "pending_approval",
+                 "recharge_orders", "gc_orders", "main_menu_messages",
+                 "merchant_processing", "upi_payout_collection",
+                 "recharge_flow", "gc_flow"):
+        source = globals().get(name)
+        if not source:
+            continue
+        if isinstance(source, dict):
+            pool.extend(source.keys())
+            pool.extend(source.values())
+        else:
+            pool.extend(source)
+    chats = set()
+    for value in pool:
+        cid = _as_customer_chat_id(value)
+        if cid is None or cid in ADMINS:
+            continue
+        chats.add(cid)
+    return sorted(chats)
+
+
+def _retry_after_seconds(message):
+    """Telegram's own 429 wait in seconds, or 0 when the error says nothing."""
+    import re as _re
+    match = _re.search(r"retry[_ ]after[\"' :=]*\s*(\d+)", str(message).lower())
+    return int(match.group(1)) if match else 0
+
+
+def bot_on_notice_send(chat_id, text=None, keyboard=None):
+    """Send one merchants-active notice to one chat.
+
+    Returns 'sent', 'skipped' (Telegram says this chat can never be written to:
+    blocked, deactivated, deleted) or 'failed' (anything else). A 429 is waited
+    out once or twice using Telegram's own retry_after. Nothing is raised, so
+    the caller can always move on to the next customer.
+    """
+    text = BOT_ON_TEXT if text is None else text
+    keyboard = BOT_ON_KEYBOARD if keyboard is None else keyboard
+    params = {"chat_id": chat_id, "text": text}
+    if keyboard:
+        params["reply_markup"] = {"inline_keyboard": keyboard}
+    for attempt in (1, 2, 3):
+        try:
+            call("sendMessage", **params)
+            return "sent"
+        except Exception as e:
+            message = str(e).lower()
+            wait = _retry_after_seconds(message)
+            if (wait or "too many requests" in message or "retry after" in message) and attempt < 3:
+                time.sleep(min(wait or 1, BOT_ON_MAX_RETRY_WAIT))
+                continue
+            if any(word in message for word in BOT_ON_DEAD_CHAT_WORDS):
+                return "skipped"
+            print("bot_on notice failed:", chat_id, e, flush=True)
+            return "failed"
+    return "failed"
+
+
+def bot_on_broadcast(recipients, send_one=None, sleep=None):
+    """Send the notice to every recipient in small paced batches.
+
+    Returns {"total", "sent", "skipped", "failed"}. A failure for one chat is
+    counted and the run continues, so a single blocked or deleted account never
+    aborts the announcement.
+    """
+    send_one = send_one or bot_on_notice_send
+    sleep = sleep or time.sleep
+    recipients = list(recipients or [])
+    result = {"total": len(recipients), "sent": 0, "skipped": 0, "failed": 0}
+    for index, chat_id in enumerate(recipients, 1):
+        try:
+            outcome = send_one(chat_id)
+        except Exception as e:
+            print("bot_on broadcast error:", chat_id, e, flush=True)
+            outcome = "failed"
+        if outcome == "sent":
+            result["sent"] += 1
+        elif outcome == "skipped":
+            result["skipped"] += 1
+        else:
+            result["failed"] += 1
+        # Only pause between batches, never after the very last message.
+        if index < len(recipients) and BOT_ON_BATCH and index % BOT_ON_BATCH == 0:
+            sleep(BOT_ON_BATCH_GAP)
+    return result
+
+
+def start_bot_on_broadcast():
+    """Announce "merchants are active" to every known customer, in background.
+
+    Returns the worker thread, or None when there was nobody to tell (or a run
+    is already going). The /bot_on reply stays instant because the sending
+    happens off the update loop, and the admin gets a count when it finishes.
+    """
+    if BOT_ON_STATE.get("running"):
+        send(ADMIN, "\U0001F4E3 The merchants-active notice is still going out. "
+                    "I'll send you the count when it finishes.")
+        return None
+    recipients = known_customer_chats()
+    if not recipients:
+        send(ADMIN, "\U0001F4E3 Nobody to notify yet: no customer chats on record.")
+        return None
+    BOT_ON_STATE.update({"running": True, "started": int(time.time()),
+                         "total": len(recipients), "sent": 0,
+                         "skipped": 0, "failed": 0})
+
+    def _run():
+        try:
+            result = bot_on_broadcast(recipients)
+            BOT_ON_STATE.update(result)
+            summary = (f"\U0001F4E3 Merchants-active notice sent to {result['sent']} "
+                       f"of {result['total']} customers.")
+            if result["skipped"]:
+                summary += f" {result['skipped']} could not be reached (blocked or deleted)."
+            if result["failed"]:
+                summary += f" {result['failed']} failed, see logs."
+            send(ADMIN, summary)
+        except Exception as e:
+            print("bot_on broadcast crashed:", e, flush=True)
+            try:
+                send(ADMIN, "\U0001F4E3 The merchants-active notice stopped early. Check the logs.")
+            except Exception:
+                pass
+        finally:
+            BOT_ON_STATE["running"] = False
+
+    thread = _th.Thread(target=_run, daemon=True, name="bot-on-notice")
+    thread.start()
+    return thread
+
+
+def bot_switch_command(chat_id, text):
+    """Admin-only /bot_off, /bot_on and /bot_status.
+
+    Returns True when the text was one of these commands and has been handled,
+    so the loop must not treat it as customer text. A non-admin always gets
+    False: the message then runs through the normal handlers, which means a
+    stranger cannot toggle the switch and cannot even tell it exists.
+    """
+    parts = (text or "").strip().split()
+    if not parts:
+        return False
+    cmd = parts[0].lower().split("@")[0]   # tolerate /bot_off@Official_P2pXbot
+    if cmd not in ("/bot_off", "/bot_on", "/bot_status"):
+        return False
+    if chat_id not in ADMINS:
+        return False
+    if cmd == "/bot_status":
+        if bot_paused():
+            mins = max(0, int((time.time() - (BOT_SWITCH.get("since") or 0)) // 60))
+            tail = f"\nPaused for {mins} min (by id {BOT_SWITCH.get('by')})."
+            state = "PAUSED, customers cannot order" + tail
+        else:
+            state = "ON, customers can order normally"
+        send(ADMIN, f"\U0001F916 Bot: {state}\n\n/bot_off pauses customers, /bot_on opens them again.")
+        return True
+    want_paused = cmd == "/bot_off"
+    if bot_paused() == want_paused:
+        send(ADMIN, "\U0001F916 Already paused. Send /bot_on to open orders again."
+             if want_paused else "\U0001F916 Already on. Customers can order, /bot_off pauses them.")
+        return True
+    bot_set_paused(want_paused, actor=chat_id)
+    bot_pause_noticed.clear()
+    if want_paused:
+        send(ADMIN, "\U0001F6D1 BOT PAUSED\n\nCustomers can't start or continue orders now. "
+                    "You and the team keep full control: order buttons, /check, /bot_status, /bot_on.\n\n"
+                    "The website and this service stay up. Send /bot_on to open orders again.")
+    else:
+        send(ADMIN, "\u2705 BOT ON\n\nCustomers can order normally again. "
+                    "Anyone who was mid-order may need to tap /start.")
+        # Every customer the bot knows about hears it too. The sending runs in a
+        # background thread so this reply stays instant, and the admin gets a
+        # count when the run finishes.
+        start_bot_on_broadcast()
+    return True
+
+
 def bot_loop():
     global offset
     print("bot debug: toklen=", len(TOKEN), "prefix=", TOKEN[:5], flush=True)
@@ -1291,6 +1608,15 @@ def bot_loop():
                     name = msg["chat"].get("first_name", "")
                     username = msg["chat"].get("username", "no username")
                     text = msg.get("text", "").strip()
+                    # Admin switch first: /bot_off, /bot_on, /bot_status work even
+                    # while an admin is inside a flow. Non-admins get False here.
+                    if bot_switch_command(chat, text):
+                        continue
+                    if bot_paused() and chat not in ADMINS:
+                        # Customer-facing ordering is off. Admins are never gated,
+                        # so the team can still accept, pay out and toggle.
+                        send_paused_notice(chat)
+                        continue
                     if chat in web_waiting_code:
                         # Admin is pasting the Amazon gift card code for a WEBSITE
                         # order. It is stored on the order, never sent to Telegram,
@@ -1693,6 +2019,19 @@ def bot_loop():
                     name = cb["message"]["chat"].get("first_name", "")
                     username = cb["message"]["chat"].get("username", "no username")
                     data = cb["data"]
+                    if bot_paused() and chat not in ADMINS and data not in BOT_PAUSED_INFO_CALLBACKS:
+                        # Every button that starts or continues an order is dead
+                        # while paused; help/info buttons and admin buttons still work.
+                        # A Sell tap is answered with the shop's own sleep label.
+                        toast = (BOT_SLEEP_LABEL if data in BOT_ORDER_START_CALLBACKS
+                                 else "Orders are paused right now")
+                        try:
+                            call("answerCallbackQuery", callback_query_id=cb["id"],
+                                 text=toast)
+                        except Exception:
+                            pass
+                        send_paused_notice(chat)
+                        continue
                     actor = cb.get("from", {})
                     actor_id = actor.get("id", "?")
                     actor_name = actor.get("first_name", "")
@@ -1715,6 +2054,15 @@ def bot_loop():
                         reset_recharge(chat)
                         reset_giftcard(chat)
                         send(chat, WELCOME, KB)
+                    elif data == BOT_SLEEP_CALLBACK:
+                        # "Merchant sleeping 😴": the button a paused customer gets
+                        # instead of a dead Sell tap. It never starts an order.
+                        try:
+                            call("answerCallbackQuery", callback_query_id=cb["id"],
+                                 text=BOT_SLEEP_LABEL)
+                        except Exception:
+                            pass
+                        send_sleep_reply(chat)
                     elif data == "sell":
                         track_main_menu_message(chat, cb["message"].get("message_id"))
                         waiting_amount.add(chat)
